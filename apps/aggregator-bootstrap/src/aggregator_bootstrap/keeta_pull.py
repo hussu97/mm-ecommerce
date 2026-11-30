@@ -915,6 +915,50 @@ async def create_keeta_sized_spu(
         await page.close()
 
 
+# Make SPUs available / unavailable (on / off shelf) — the product list's
+# "Set available / Set unavailable", decoded from the merchant bundle 2026-11-30:
+# `batchUpdateSpuStatus {idList:[spuId], status: 1|0, spuChoiceGroupList: []}`.
+# Off-shelf is reversible (the item stays in the menu, hidden from customers) —
+# the right way to retire an item while late orders/statements still reference it.
+KEETA_SPU_BATCH_STATUS_ENDPOINT = "/api/sailorProduct/spu/w/batchUpdateSpuStatus"
+
+
+async def set_keeta_spu_status(
+    context: Any, *, shop_id: Any, spu_ids: list[Any], available: bool
+) -> dict:
+    """Put SPUs on (`available=True`) or off shelf, then read their status back.
+    Returns `{response, status: {spuId: status}}`. A live storefront write."""
+    page = await context.new_page()
+    try:
+        await _prime_keeta_session(page, "keeta spu status")
+        res = await _signed_post(
+            page,
+            KEETA_SPU_BATCH_STATUS_ENDPOINT,
+            shop_id,
+            {
+                "shopId": int(shop_id),
+                "idList": [int(x) for x in spu_ids],
+                "status": 1 if available else 0,
+                "spuChoiceGroupList": [],
+            },
+        )
+        back = await _signed_post(
+            page,
+            KEETA_SPU_ENDPOINT,
+            shop_id,
+            {"shopId": int(shop_id), "pageNum": 1, "pageSize": 200},
+        )
+        wanted = {int(x) for x in spu_ids}
+        status = {
+            x.get("id"): x.get("status")
+            for x in ((back or {}).get("data") or {}).get("spuList") or []
+            if x.get("id") in wanted
+        }
+        return {"response": res, "status": status}
+    finally:
+        await page.close()
+
+
 # ── item image (Meituan "Venus" upload) ──────────────────────────────────────
 # Keeta rejects a foreign picUrl (`107000224 "Incorrect picture URL"`), so a photo
 # must be uploaded to keeta's own Venus store first, then attached to the SPU. The

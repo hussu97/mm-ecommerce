@@ -310,6 +310,25 @@ async def create_keeta_sized_item_in_page(
     return result
 
 
+async def set_keeta_spu_status_in_page(
+    *, shop_id: str, spu_ids: list[str], available: bool
+) -> dict[str, Any]:
+    """On/off-shelf Keeta SPUs in-page and read the status back. Deliberate command."""
+    from .engine import async_playwright
+    from .keeta_pull import set_keeta_spu_status
+
+    async with async_playwright() as pw:
+        opened = await _open_persistent(pw, "keeta")
+        try:
+            result = await set_keeta_spu_status(
+                opened.context, shop_id=shop_id, spu_ids=spu_ids, available=available
+            )
+        finally:
+            await opened.close()
+    logger.info("keeta spu status result: %s", result)
+    return result
+
+
 async def delete_keeta_item_in_page(*, shop_id: str, spu_id: str) -> dict[str, Any]:
     """Delete one Keeta menu item in-page (mtgsig `deleteSpu`) and return the raw
     response. The reverse of `create_keeta_item_in_page` — the second half of the

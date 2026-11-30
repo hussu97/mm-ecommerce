@@ -507,6 +507,36 @@ def create_keeta_sized_item(
         raise typer.Exit(code=1)
 
 
+@app.command("set-keeta-item-status")
+def set_keeta_item_status(
+    shop_id: str = typer.Option(..., help="Keeta shop id (from SHOP_IDS)"),
+    spu_id: list[str] = typer.Option(..., "--spu-id", help="spuId (repeatable)"),
+    available: bool = typer.Option(
+        False, "--available/--unavailable", help="On shelf / off shelf."
+    ),
+) -> None:
+    """Put Keeta items on or off shelf (reversible; the item stays in the menu).
+    The way to retire a replaced item while its late orders still map. Prints the
+    status read back (1 on, 0 off). A live storefront WRITE."""
+    import json as _json
+
+    from .warm import set_keeta_spu_status_in_page
+
+    try:
+        result = asyncio.run(
+            set_keeta_spu_status_in_page(
+                shop_id=shop_id, spu_ids=spu_id, available=available
+            )
+        )
+    except (NeedsHumanLogin, NotLoggedInError) as exc:
+        logger.error("keeta status needs a headed login: %s", exc)
+        raise typer.Exit(code=1) from exc
+    print(_json.dumps(result, ensure_ascii=False, default=str))
+    want = 1 if available else 0
+    if not result["status"] or any(v != want for v in result["status"].values()):
+        raise typer.Exit(code=1)
+
+
 @app.command("delete-keeta-item")
 def delete_keeta_item(
     shop_id: str = typer.Option(..., help="Keeta shop id (from SHOP_IDS)"),

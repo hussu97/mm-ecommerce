@@ -1088,6 +1088,40 @@ class FoodicsClient:
         )
         return True
 
+    async def remove_product_from_groups(
+        self, product_id: str, group_ids: list[str]
+    ) -> list[str]:
+        """Take a product out of the given groups, keeping every other membership
+        — the inverse of `ensure_product_in_group` (same read-modify-write; the
+        product PUT's `groups` replaces the list). Removing an item from its
+        Grubtech subgroup is how it leaves every Foodics-fed marketplace for good
+        (GrubTech drops it on its next pull). Returns the group ids removed."""
+        product = await self.get_product(product_id) or {}
+        current = [g["id"] for g in product.get("groups") or [] if g.get("id")]
+        drop = [g for g in current if g in set(group_ids)]
+        if not drop:
+            return []
+        keep = [g for g in current if g not in set(group_ids)]
+        await self._call(
+            "PUT",
+            _UPDATING,
+            json_body={
+                "url": f"/products/{product_id}",
+                "payload": {"groups": [{"id": g, "is_active": True} for g in keep]},
+            },
+        )
+        after = await self.get_product(product_id) or {}
+        left = {g["id"] for g in after.get("groups") or [] if g.get("id")}
+        if left & set(drop):
+            raise FoodicsError(
+                f"foodics: {product_id} still in {sorted(left & set(drop))} after removal"
+            )
+        if set(keep) - left:
+            raise FoodicsError(
+                f"foodics: {product_id} LOST {sorted(set(keep) - left)} — restore them"
+            )
+        return drop
+
     async def _grubtech_group(self) -> dict:
         payload = await self._call(
             "GET",
