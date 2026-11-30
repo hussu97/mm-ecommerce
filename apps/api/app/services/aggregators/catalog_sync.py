@@ -979,7 +979,9 @@ async def create_menu_item(
             return await _create_on_careem(db, product, branch_id, dry_run, cat_name)
         if target == "talabat":
             return await _create_on_talabat(db, product, branch_id, dry_run, cat_name)
-        return await _create_on_noon(db, product, dry_run, category_name=cat_name)
+        return await _create_on_noon(
+            db, product, dry_run, category_name=cat_name, branch_id=branch_id
+        )
     if target != TARGET_FOODICS:
         raise BadRequestError(f"Unknown create target {target!r}")
 
@@ -1577,6 +1579,7 @@ async def enrich_existing_item(
                 try:
                     noon_image_path = await np.provider.upload_menu_item_image(
                         session,
+                        menu_code=menu_code,
                         image_bytes=image_bytes,
                         filename=f"{product.sku or _norm(product.name)}.{ext}",
                         content_type=ctype,
@@ -1615,7 +1618,7 @@ async def enrich_existing_item(
         return out
 
     if target == "deliveroo":
-        from app.services.aggregators import session_store
+        from app.services.aggregators import portal_options, session_store
         from app.services.providers import deliveroo_provider as dp
 
         session = await session_store.load(db, "deliveroo")
@@ -1642,9 +1645,12 @@ async def enrich_existing_item(
                 "staged on the draft (no publish)."
             )
             return out
-        cat_name = await menu_group_service.integrator_l1_group_for_product(
+        l1_group = await menu_group_service.integrator_l1_group_for_product(
             db, product.id
         )
+        # The group's NAME — the object itself never matched a draft category, so
+        # a created item landed in no category (fixed 2026-11-30).
+        cat_name = l1_group.name if l1_group is not None else None
         # Image: upload the product photo to deliveroo's own CDN, then set the
         # returned cdn_url/s3key on the item. Deliveroo runs automated photo QA, so a
         # real photo is required — a rejected upload raises and we fall back to no
@@ -1669,11 +1675,19 @@ async def enrich_existing_item(
                         filename=f"{product.sku or _norm(product.name)}.{ext}",
                         content_type=ctype,
                     )
+                    # A photo still under Deliveroo's automated review comes back
+                    # "pending" (enhance then 400s "not in rejected state"). Waiting
+                    # here would hold this DB transaction open past prod's
+                    # idle-in-transaction limit (it killed the connection, live
+                    # 2026-11-30), so a pending photo is reported and the sync is
+                    # simply re-run once the review settles.
                     # Deliveroo's photo QA rejects some good photos (e.g. a non-white
                     # background). When it does, run its own "Enhance photo" AI on the
                     # uploaded s3 key to get an approved image — an image is only
                     # attachable once its status is approved.
-                    if up.get("status") != "approved" and up.get("s3key"):
+                    if up.get("status") not in ("approved", "pending") and up.get(
+                        "s3key"
+                    ):
                         logger.info(
                             "deliveroo image rejected (%s) for %s; enhancing",
                             up.get("reject_reasons"),
@@ -1682,7 +1696,9 @@ async def enrich_existing_item(
                         up = await dp.provider.selfserve_enhance_image(
                             session, draft_id=draft_id, image_s3_key=up["s3key"]
                         )
-                    if up.get("status") == "approved" and up.get("cdn_url"):
+                    if up.get("status") == "pending":
+                        image_status = "pending review (re-run to attach)"
+                    elif up.get("status") == "approved" and up.get("cdn_url"):
                         image_cdn_url = up.get("cdn_url")
                         image_s3key = up.get("s3key")
                         image_status = "uploaded"
@@ -1706,6 +1722,14 @@ async def enrich_existing_item(
             image_s3key=image_s3key,
             category_name=cat_name,
             publish=False,
+            modifier_groups=portal_options.groups_to_json(
+                await portal_options.portal_groups(
+                    db,
+                    product.id,
+                    branch_id=await _non_foodics_branch_id(db, "deliveroo"),
+                )
+            ),
+            new_item_price_minor=True,
         )
         result["image"] = image_status
         out["fields"] = result
@@ -2186,6 +2210,18 @@ async def _create_on_careem(
             except Exception as exc:  # noqa: BLE001
                 logger.warning("careem image failed for %s: %s", careem_id, exc)
                 enrich["image"] = f"error: {exc}"
+    if careem_id:
+        try:
+            plan["size_groups"] = await careem_attach_groups(
+                db,
+                product_id=product.id,
+                branch_id=branch_id,
+                careem_product_id=careem_id,
+                catalog_id=catalog_id,
+            )
+        except Exception as exc:  # noqa: BLE001 — reported, never unwinds the create
+            logger.warning("careem size groups failed for %s: %s", careem_id, exc)
+            plan["size_groups"] = {"error": str(exc)[:300]}
     plan["dry_run"] = False
     plan["careem_id"] = careem_id
     plan["enrich"] = enrich
@@ -2195,8 +2231,123 @@ async def _create_on_careem(
     return plan
 
 
+async def careem_attach_groups(
+    db: AsyncSession,
+    *,
+    product_id: Any,
+    branch_id: Any,
+    careem_product_id: Any,
+    catalog_id: Any | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Give a Careem product MM's modifier groups (a sized item's sizes).
+
+    Idempotent: a group already on the product under the same name is left as it
+    is. Each option is created with its marketplace price; a size MM holds out of
+    stock at the branch is created INACTIVE (listed, not orderable). min/max come
+    from MM's product-modifier link (`create_customization_group` follows the
+    create with the selection PUT Careem needs)."""
+    from app.services.aggregators import portal_options, session_store
+    from app.services.aggregators.menu_readers import _careem_ids
+    from app.services.providers import careem_provider as cp
+
+    groups = await portal_options.portal_groups(db, product_id, branch_id=branch_id)
+    if not groups:
+        return {"skipped": "product has no modifier groups"}
+    company, brand, outlet = await _careem_ids(db, branch_id)
+    session = await session_store.load(db, "careem")
+    if session is None:
+        raise BadRequestError("no careem session")
+    if catalog_id is None:
+        catalogs = await cp.provider.list_catalogs(session, company, brand, outlet)
+        rows = (
+            catalogs if isinstance(catalogs, list) else (catalogs or {}).get("data", [])
+        )
+        if not rows:
+            raise BadRequestError("careem returned no catalog for this outlet.")
+        catalog_id = rows[0]["id"]
+    existing = await cp.provider.list_customization_groups(
+        session, company, brand, outlet, careem_product_id
+    )
+    existing_rows = (
+        existing if isinstance(existing, list) else (existing or {}).get("data", [])
+    ) or []
+    have = {_norm(g.get("name")) for g in existing_rows}
+    out: dict[str, Any] = {}
+    for g in groups:
+        if _norm(g.name) in have:
+            out[g.name] = "exists"
+            continue
+        options = [
+            {
+                "name": o.name,
+                "name_ar": o.name_ar,
+                "price": float(o.price),
+                "status": "INACTIVE" if o.sold_out else "ACTIVE",
+            }
+            for o in g.options
+        ]
+        if dry_run:
+            out[g.name] = {
+                "would_create": options,
+                "min": g.min_select,
+                "max": g.max_select,
+            }
+            continue
+        created = await cp.provider.create_customization_group(
+            session,
+            company,
+            brand,
+            outlet,
+            careem_product_id,
+            catalog_id=catalog_id,
+            name=g.name,
+            name_ar=g.name_ar,
+            options=options,
+            min_select=g.min_select,
+            max_select=g.max_select,
+        )
+        out[g.name] = {
+            "id": (created or {}).get("id") if isinstance(created, dict) else None
+        }
+    return out
+
+
+async def _non_foodics_branch_id(db: AsyncSession, channel: str) -> Any | None:
+    """The active non-Foodics branch trading on `channel` (DSO today) — the outlet
+    a portal-direct write is for, and where a size's sold-out state is read from.
+    None if there is none."""
+    from app.models.aggregator import AggregatorBranchMap
+
+    rows = (
+        (
+            await db.execute(
+                select(Branch)
+                .join(AggregatorBranchMap, AggregatorBranchMap.branch_id == Branch.id)
+                .where(
+                    Branch.is_active.is_(True),
+                    AggregatorBranchMap.channel == channel,
+                    AggregatorBranchMap.is_active.is_(True),
+                )
+                .options(selectinload(Branch.foodics_map))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for b in rows:
+        if not b.has_foodics:
+            return b.id
+    return None
+
+
 async def _create_on_noon(
-    db: AsyncSession, product: Product, dry_run: bool, *, category_name: str
+    db: AsyncSession,
+    product: Product,
+    dry_run: bool,
+    *,
+    category_name: str,
+    branch_id: Any | None = None,
 ) -> dict[str, Any]:
     """Create one product on the MM-managed noon menu (verified per-item create).
 
@@ -2248,6 +2399,12 @@ async def _create_on_noon(
         )
     category_code = noon_cat.get("categoryCode")
 
+    from app.services.aggregators import portal_options
+
+    sold_out_branch = branch_id or await _non_foodics_branch_id(db, "noon")
+    groups = await portal_options.portal_groups(
+        db, product.id, branch_id=sold_out_branch
+    )
     plan: dict[str, Any] = {
         "target": "noon",
         "route": "channel_portal",
@@ -2258,15 +2415,56 @@ async def _create_on_noon(
             "name": product.name,
             "price": str(price),
             "isActive": False,
+            "modifier_groups": portal_options.groups_to_json(groups),
         },
     }
     if dry_run:
         plan["dry_run"] = True
         plan["note"] = (
             "Dry run — nothing created. This is the exact noon menu/item/create "
-            "(off-shelf) that would POST. Enable + dry_run=false to apply."
+            "(off-shelf), with its option items + modifier groups, that would POST."
         )
         return plan
+
+    data = details.get("data") or {}
+    item_codes = {i["itemCode"] for i in data.get("items") or [] if i.get("itemCode")}
+    modifier_codes_known = {
+        m["modifierCode"] for m in data.get("modifiers") or [] if m.get("modifierCode")
+    }
+    # Sizes first: each option is its own `itemType: modifier` item, then the
+    # group lists them at their per-group price; the item is created carrying
+    # the group's code.
+    modifier_codes: list[str] = []
+    sold_out_codes: list[str] = []
+    for g in groups:
+        opts: list[dict[str, Any]] = []
+        for o in g.options:
+            code = await np.provider.create_menu_option_item(
+                session,
+                menu_code=menu_code,
+                name=o.name,
+                name_ar=o.name_ar,
+                price=o.price,
+                active=True,
+                known_item_codes=item_codes,
+            )
+            opts.append({"itemCode": code, "price": o.price})
+            if o.sold_out:
+                sold_out_codes.append(code)
+        modifier_codes.append(
+            await np.provider.create_menu_modifier(
+                session,
+                menu_code=menu_code,
+                name=g.name,
+                name_ar=g.name_ar,
+                options=opts,
+                min_total=g.min_select,
+                max_total=g.max_select,
+                max_single=1,
+                known_modifier_codes=modifier_codes_known,
+                internal_name=f"{product.sku or product.name} · {g.name}",
+            )
+        )
 
     created = await np.provider.create_menu_item(
         session,
@@ -2276,13 +2474,26 @@ async def _create_on_noon(
         price=price,
         name_ar=i18n["name_ar"],
         active=False,
+        modifiers=modifier_codes or None,
     )
-    # The create returns the whole menu; the new item is the one matching our name.
+    # The create returns the whole menu; the new item is the one code not seen
+    # before (a name match alone could pick an older item of the same name).
     new_item = None
     for it in ((created or {}).get("data") or {}).get("items") or []:
-        if _norm(it.get("nameEn")) == _norm(product.name):
+        if it.get("itemCode") not in item_codes and _norm(it.get("nameEn")) == _norm(
+            product.name
+        ):
             new_item = it
     noon_id = new_item.get("itemCode") if new_item else None
+    if modifier_codes:
+        plan["modifier_codes"] = modifier_codes
+    # A size held out in MM is listed but out of stock. noon's out-of-stock is NOT
+    # a menu field (an `isOos` item edit is ignored — live 2026-11-30); it is per
+    # OUTLET, set from the orders app (`outlet/oos`), and only on a published item.
+    # So the codes are handed back for `noon_provider.set_outlet_items_oos` once
+    # noon has approved the version.
+    if sold_out_codes:
+        plan["sold_out_option_codes"] = sold_out_codes
     if noon_id:
         await catalog_mapping._upsert(  # noqa: SLF001 — one recorder, reused
             db,
@@ -2312,6 +2523,7 @@ async def _create_on_noon(
             try:
                 noon_image_path = await np.provider.upload_menu_item_image(
                     session,
+                    menu_code=menu_code,
                     image_bytes=image_bytes,
                     filename=f"{product.sku or _norm(product.name)}.{ext}",
                     content_type=ctype,

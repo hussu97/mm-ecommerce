@@ -71,6 +71,7 @@ import csv
 import io
 import json
 import logging
+import re
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -572,24 +573,174 @@ class NoonClient(BaseAggregatorClient):
         price: Any,
         name_ar: str | None = None,
         active: bool = False,
+        modifiers: list[str] | None = None,
     ) -> Any:
         """Create one item on a noon menu. Off-shelf (`isActive=false`) by default so
-        a sync never makes an item live before review."""
+        a sync never makes an item live before review. `modifiers` is the list of
+        menu-level modifier codes (`MD…`) the item offers — a sized item is price 0
+        with its size group here (the console's own item create carries the same
+        `modifiers` key)."""
+        body: dict[str, Any] = {
+            "menuCode": menu_code,
+            "itemType": "main",
+            "nameEn": name,
+            "nameAr": name_ar or name,
+            # float at the wire boundary: json can't serialise a Decimal.
+            "price": float(price),
+            "categoryCode": category_code,
+            "isActive": active,
+        }
+        if modifiers:
+            body["modifiers"] = list(modifiers)
         return await self.request_json(
+            session,
+            "POST",
+            f"{_RMS}/_food-restaurant/menu/item/create",
+            headers=self._rms_headers(session),
+            json_body=body,
+        )
+
+    # ── modifier groups (sized items) ────────────────────────────────────────
+    # Decoded from the RMS menu-maker bundle 2026-11-30 (`gb` API object in chunk
+    # 7026): a noon modifier group is MENU-level — `{modifierCode, nameEn, nameAr,
+    # minTotalOptions, maxTotalOptions, maxSingleOption, options:[{itemCode,
+    # price, isPriceOverriden}]}` in `menu/details.data.modifiers` — and each
+    # option is itself a menu item of `itemType: "modifier"`. The console builds a
+    # new group as: create each option item (`menu/item/create`, itemType
+    # modifier), then `menu/modifier/create` with the option codes (a per-group
+    # price is sent as `{itemCode, price}`, an inherited one as `{itemCode}`), then
+    # attaches the group by writing its code into each main item's `modifiers`.
+    # Every create answers with the whole menu, so a new code is the one that was
+    # not there before.
+
+    @staticmethod
+    def _new_codes(before: set[str], menu: Any, key: str, code: str) -> list[str]:
+        data = (menu or {}).get("data") if isinstance(menu, dict) else None
+        rows = (data or {}).get(key) or []
+        return [r[code] for r in rows if r.get(code) and r[code] not in before]
+
+    async def create_menu_option_item(
+        self,
+        session: LoadedSession,
+        *,
+        menu_code: str,
+        name: str,
+        price: Any,
+        name_ar: str | None = None,
+        active: bool = True,
+        known_item_codes: set[str],
+    ) -> str:
+        """Create one option item (`itemType: modifier`) and return its new code.
+        `known_item_codes` is every item code on the menu before the call."""
+        menu = await self.request_json(
             session,
             "POST",
             f"{_RMS}/_food-restaurant/menu/item/create",
             headers=self._rms_headers(session),
             json_body={
                 "menuCode": menu_code,
-                "itemType": "main",
+                "itemType": "modifier",
                 "nameEn": name,
                 "nameAr": name_ar or name,
-                # float at the wire boundary: json can't serialise a Decimal.
+                "descEn": "",
+                "descAr": "",
                 "price": float(price),
-                "categoryCode": category_code,
                 "isActive": active,
+                "nutritionInfo": {},
+                "dietType": None,
             },
+        )
+        new = self._new_codes(known_item_codes, menu, "items", "itemCode")
+        if len(new) != 1:
+            raise AggregatorUnavailableError(
+                f"noon: option create for {name!r} returned {len(new)} new items"
+            )
+        known_item_codes.add(new[0])
+        return new[0]
+
+    async def create_menu_modifier(
+        self,
+        session: LoadedSession,
+        *,
+        menu_code: str,
+        name: str,
+        name_ar: str | None,
+        options: list[dict[str, Any]],
+        min_total: int,
+        max_total: int,
+        max_single: int = 1,
+        known_modifier_codes: set[str],
+        internal_name: str | None = None,
+    ) -> str:
+        """Create one menu-level modifier group and return its new `MD…` code.
+        `options` = `[{itemCode, price}]` (price present = overridden for this
+        group)."""
+        menu = await self.request_json(
+            session,
+            "POST",
+            f"{_RMS}/_food-restaurant/menu/modifier/create",
+            headers=self._rms_headers(session),
+            json_body={
+                "menuCode": menu_code,
+                "nameEn": name,
+                "nameAr": name_ar or name,
+                "internalName": internal_name,
+                "minTotalOptions": int(min_total),
+                "maxTotalOptions": int(max_total),
+                "maxSingleOption": int(max_single),
+                "options": [
+                    {"itemCode": o["itemCode"], "price": float(o["price"])}
+                    if o.get("price") is not None
+                    else {"itemCode": o["itemCode"]}
+                    for o in options
+                ],
+                "isActive": True,
+            },
+        )
+        new = self._new_codes(known_modifier_codes, menu, "modifiers", "modifierCode")
+        if len(new) != 1:
+            raise AggregatorUnavailableError(
+                f"noon: modifier create for {name!r} returned {len(new)} new groups"
+            )
+        known_modifier_codes.add(new[0])
+        return new[0]
+
+    async def set_outlet_items_oos(
+        self,
+        session: LoadedSession,
+        *,
+        outlet_code: str,
+        item_codes: list[str],
+        minutes: int,
+    ) -> Any:
+        """Take items (main or option items) out of stock at ONE outlet for
+        `minutes`, or put them back with `minutes=0` — the orders app's inventory
+        toggle, decoded 2026-11-30: `POST {OMS}/_oms/outlet/oos
+        {itemCodeList, activeAfterMinute, outletCode}`. noon has no "until further
+        notice": the console's longest is "until tomorrow", so a standing hold is a
+        long `minutes` that the caller re-asserts. Works on published items only."""
+        return await self.request_json(
+            session,
+            "POST",
+            f"{_OMS}/_oms/outlet/oos",
+            headers=self._rms_headers(session),
+            json_body={
+                "itemCodeList": list(item_codes),
+                "activeAfterMinute": int(minutes),
+                "outletCode": outlet_code,
+            },
+        )
+
+    async def publish_menu(self, session: LoadedSession, *, menu_code: str) -> Any:
+        """Submit the menu's draft changes as a new version (`menu/publish`) — the
+        console's "Submit for approval". New items/groups go to noon's QC; the
+        version's `qcInfo.status` reads back pending/published/rejected."""
+        return await self.request_json(
+            session,
+            "POST",
+            f"{_RMS}/_food-restaurant/menu/publish",
+            headers=self._rms_headers(session),
+            json_body={"menuCode": menu_code},
         )
 
     async def delete_menu_item(
@@ -648,6 +799,7 @@ class NoonClient(BaseAggregatorClient):
         price: Any | None = None,
         image: str | None = None,
         active: bool | None = None,
+        modifiers: list[str] | None = None,
         publish: bool = True,
     ) -> Any:
         """Edit one item on a noon menu — read-modify-write, verified live
@@ -678,6 +830,8 @@ class NoonClient(BaseAggregatorClient):
             body["image"] = image
         if active is not None:
             body["isActive"] = active
+        if modifiers is not None:
+            body["modifiers"] = list(modifiers)
         result = await self.request_json(
             session,
             "POST",
@@ -714,9 +868,19 @@ class NoonClient(BaseAggregatorClient):
         image_bytes: bytes,
         filename: str,
         content_type: str = "image/png",
+        menu_code: str | None = None,
     ) -> str:
         """Upload a picture to noon's own storage; return the stored PATH to set as
         an item's `image`.
+
+        **Changed 2026-11-30** (menu-maker bundle): the signed-url call now takes
+        `{filename (no extension), filetype, menuCode}` — `menuCode` is REQUIRED
+        (a body without it is a 400 "Field required") — and answers with the signed
+        PUT URL itself in `data`. The path to save is that URL without its query and
+        without the `…/noon-<env>-food-api/` bucket prefix (the console's own
+        `imageUrl`), e.g. `food/menu/M…/name.png`. The older
+        `{filename, filetype, idPartner}` → `{putSignedUrl, path}` shape is still
+        read if it comes back.
 
         noon renders a foreign image URL corrupt (confirmed live 2026-09-15), so
         the RMS console never sends one — it asks its gateway for a signed upload
@@ -747,22 +911,31 @@ class NoonClient(BaseAggregatorClient):
             or code
         )
         filetype = (content_type.split("/", 1)[-1] or "png").lower()
+        body: dict[str, Any] = {"filename": filename, "filetype": filetype}
+        if menu_code:
+            body["filename"] = filename.rsplit(".", 1)[0]
+            body["menuCode"] = menu_code
+        else:
+            body["idPartner"] = id_partner
         signed = await self.request_json(
             session,
             "POST",
             f"{_RMS}/_food-restaurant/menu/item/image-signed-url",
             headers=self._rms_headers(session),
-            json_body={
-                "filename": filename,
-                "filetype": filetype,
-                "idPartner": id_partner,
-            },
+            json_body=body,
         )
-        data = (signed or {}).get("data") or {}
-        put_url = (
-            data.get("putSignedUrl") or data.get("signedUrl") or data.get("uploadUrl")
-        )
-        path = data.get("path") or data.get("picUrl") or data.get("cdnUrl")
+        raw = (signed or {}).get("data") if isinstance(signed, dict) else None
+        if isinstance(raw, str):
+            put_url = raw
+            path = re.split(r"/noon-[^/]*-food-api/", raw.split("?")[0])[-1]
+        else:
+            data = raw or {}
+            put_url = (
+                data.get("putSignedUrl")
+                or data.get("signedUrl")
+                or data.get("uploadUrl")
+            )
+            path = data.get("path") or data.get("picUrl") or data.get("cdnUrl")
         if not put_url or not path:
             raise AggregatorUnavailableError(
                 f"{self.channel} image-signed-url returned no putSignedUrl/path: "

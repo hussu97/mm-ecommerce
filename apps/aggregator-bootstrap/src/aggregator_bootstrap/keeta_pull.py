@@ -640,6 +640,281 @@ async def create_keeta_spu(
         await page.close()
 
 
+# ── sized items (choice groups) ──────────────────────────────────────────────
+# A Keeta "choice group" is the modifier group: `{id, name, nameTranslation,
+# minNumber, maxNumber, choiceGroupSkuList:[{name, nameTranslation, price,
+# currency, status, ...}]}` (read live from the DSO shop 2026-11-30 via
+# `choiceGroup/r/listChoiceGroup`), and an SPU offers it through its sku's
+# `choiceGroupIdList`. Endpoints + the new-group form defaults decoded from the
+# merchant product bundle (`sailorfe.b.pc/product`) the same day:
+#   POST choiceGroup/w/saveChoiceGroup  {…group, shopId, currencyCode}
+#   POST choiceGroup/w/updateChoiceGroupSkuStatusSingle
+#        {choiceGroupId, choiceGroupSkuId, choiceGroupIds:[], status:0|1}
+# A size sold out in MM is created with `status: 0` (listed, not orderable).
+KEETA_CHOICE_GROUP_LIST_ENDPOINT = "/api/sailorProduct/choiceGroup/r/listChoiceGroup"
+KEETA_CHOICE_GROUP_SAVE_ENDPOINT = "/api/sailorProduct/choiceGroup/w/saveChoiceGroup"
+KEETA_CHOICE_SKU_STATUS_ENDPOINT = (
+    "/api/sailorProduct/choiceGroup/w/updateChoiceGroupSkuStatusSingle"
+)
+
+
+def build_keeta_choice_group_payload(
+    shop_id: Any, group: dict, *, currency: str = "AED"
+) -> dict:
+    """The saveChoiceGroup body for one MM modifier group (`portal_options`
+    JSON: `{name, name_ar, min, max, options:[{name, name_ar, price,
+    sold_out}]}`). Pure + unit-tested."""
+    return {
+        "id": 0,
+        "shopId": int(shop_id),
+        "currencyCode": currency,
+        "name": group["name"],
+        "nameTranslation": group.get("name_ar") or group["name"],
+        "nameTranslateType": 1,
+        "minNumber": int(group.get("min") or 0),
+        "maxNumber": int(group.get("max") or 1),
+        "auditStatus": 1,
+        "appliedSpuList": [],
+        # NOT the form's `categoryId: []` — the save deserialises it as a Long and
+        # rejects an array (live 2026-11-30); omitted, the group saves.
+        "newCreate": 0,
+        "priceType": 1,
+        "sourceLanguageType": "en",
+        "targetLanguageType": "ar",
+        "choiceGroupSkuList": [
+            {
+                "id": 0,
+                "name": o["name"],
+                "nameTranslation": o.get("name_ar") or o["name"],
+                "nameTranslateType": 1,
+                "price": str(o["price"]),
+                "pickPrice": "",
+                "canteenPrice": "",
+                "status": 0 if o.get("sold_out") else 1,
+                "auditStatus": 1,
+                "currency": currency,
+                "groupId": 0,
+                "nextChoiceGroupList": [],
+                "relEntityId": None,
+                "relEntityType": None,
+                "pictureList": [],
+                "sourceLanguageType": "en",
+                "targetLanguageType": "ar",
+            }
+            for o in group.get("options") or []
+        ],
+    }
+
+
+def with_keeta_translations(
+    payload: dict,
+    *,
+    name_ar: str | None,
+    description: str | None,
+    description_ar: str | None,
+) -> dict:
+    """Overlay the Arabic name + the description (EN/AR) on a saveSpu body, in
+    the field names a live SPU reads back with (`nameTranslation`,
+    `description`, `descriptionTranslation`, target `ar`). Pure."""
+    out = dict(payload)
+    if name_ar:
+        out.update(
+            {
+                "nameTranslation": name_ar,
+                "nameTranslateType": 1,
+                "targetLanguageType": "ar",
+            }
+        )
+    if description:
+        out.update({"description": description, "descSourceLanguageType": "en"})
+    if description_ar:
+        out.update(
+            {
+                "descriptionTranslation": description_ar,
+                "descriptionTranslateType": 1,
+                "descTargetLanguageType": "ar",
+            }
+        )
+    return out
+
+
+def keeta_group_signature(group: dict) -> tuple:
+    """(name, ((option, price), …)) for an MM group JSON or a live Keeta group,
+    prices compared as numbers — the identity a shared group must match. Pure."""
+    from decimal import Decimal
+
+    opts = group.get("options")
+    if opts is None:
+        opts = group.get("choiceGroupSkuList") or []
+    return (
+        group.get("name"),
+        tuple((o.get("name"), Decimal(str(o.get("price") or 0))) for o in opts),
+    )
+
+
+async def _signed_post(page: Any, endpoint: str, shop_id: Any, payload: dict) -> Any:
+    """One mtgsig-signed POST in the page's MAIN world, with the shop header."""
+    return await page.evaluate(
+        _SAVE_SPU_JS,
+        {"endpoint": endpoint, "shopId": int(shop_id), "payload": payload},
+    )
+
+
+async def _list_choice_groups(page: Any, shop_id: Any) -> list[dict]:
+    out: list[dict] = []
+    for page_num in range(1, 20):
+        res = await _signed_post(
+            page,
+            KEETA_CHOICE_GROUP_LIST_ENDPOINT,
+            shop_id,
+            {"shopId": int(shop_id), "pageNum": page_num, "pageSize": 100},
+        )
+        rows = ((res or {}).get("data") or {}).get("list") or []
+        out.extend(rows)
+        if len(rows) < 100:
+            break
+    return out
+
+
+async def create_keeta_sized_spu(
+    context: Any,
+    *,
+    shop_id: Any,
+    name: str,
+    category_id: Any,
+    backend_category_id: Any,
+    groups: list[dict],
+    name_ar: str | None = None,
+    description: str | None = None,
+    description_ar: str | None = None,
+    currency: str = "AED",
+    active: bool = False,
+) -> dict:
+    """Create one sized Keeta item: its choice group(s) first, then the SPU at
+    price 0 offering them (`skuList[0].choiceGroupIdList`). Off-shelf by default.
+    Refuses if an SPU of the same name already exists in the shop (saveSpu is
+    create-only and would duplicate). Returns `{spu_id, choice_groups:[…],
+    save_spu}` read back from the shop. A live storefront write: deliberate."""
+    page = await context.new_page()
+    try:
+        await _prime_keeta_session(page, "keeta sized create")
+        existing = await _signed_post(
+            page,
+            KEETA_SPU_ENDPOINT,
+            shop_id,
+            {"shopId": int(shop_id), "pageNum": 1, "pageSize": 200},
+        )
+        spus = ((existing or {}).get("data") or {}).get("spuList") or []
+        if any((x.get("name") or "").strip() == name.strip() for x in spus):
+            raise ValueError(
+                f"keeta: an item named {name!r} already exists in shop {shop_id}"
+            )
+
+        group_ids: list[int] = []
+        made: list[dict] = []
+        for g in groups:
+            current = await _list_choice_groups(page, shop_id)
+            # Keeta refuses a second group of the same name in a shop (207000613
+            # "Group names cannot be duplicate", live 2026-11-30), so a group that
+            # already carries exactly these sizes at these prices is SHARED: the
+            # sized items of one family (every Cookie Melt flavour) offer the one
+            # "Your Choice of Size". Same name, different sizes/prices → refuse.
+            same_name = [x for x in current if x.get("name") == g["name"]]
+            if same_name:
+                want = keeta_group_signature(g)
+                match = next(
+                    (x for x in same_name if keeta_group_signature(x) == want), None
+                )
+                if match is None:
+                    raise ValueError(
+                        f"keeta: group {g['name']!r} exists with different sizes/"
+                        f"prices ({[x.get('id') for x in same_name]}); not reusing"
+                    )
+                group_ids.append(int(match["id"]))
+                made.append(
+                    {"id": match["id"], "name": match.get("name"), "reused": True}
+                )
+                continue
+            before = {x.get("id") for x in current}
+            res = await _signed_post(
+                page,
+                KEETA_CHOICE_GROUP_SAVE_ENDPOINT,
+                shop_id,
+                build_keeta_choice_group_payload(shop_id, g, currency=currency),
+            )
+            if (res or {}).get("code") != 0:
+                raise ValueError(f"keeta saveChoiceGroup {g['name']!r}: {res}")
+            after = await _list_choice_groups(page, shop_id)
+            new = [
+                x
+                for x in after
+                if x.get("id") not in before and x.get("name") == g["name"]
+            ]
+            if len(new) != 1:
+                raise ValueError(
+                    f"keeta: expected one new choice group, saw {len(new)}"
+                )
+            group_ids.append(int(new[0]["id"]))
+            made.append(
+                {
+                    "id": new[0]["id"],
+                    "name": new[0].get("name"),
+                    "skus": [
+                        (s.get("id"), s.get("name"), s.get("price"), s.get("status"))
+                        for s in new[0].get("choiceGroupSkuList") or []
+                    ],
+                }
+            )
+
+        payload = build_keeta_spu_payload(
+            shop_id,
+            name=name,
+            category_id=category_id,
+            backend_category_id=backend_category_id,
+            price="0",
+            currency=currency,
+            name_ar=name_ar,
+            active=active,
+        )
+        payload = with_keeta_translations(
+            payload,
+            name_ar=name_ar,
+            description=description,
+            description_ar=description_ar,
+        )
+        payload["skuList"][0]["choiceGroupIdList"] = group_ids
+        saved = await _signed_post(page, KEETA_SPU_SAVE_ENDPOINT, shop_id, payload)
+        if (saved or {}).get("code") != 0:
+            raise ValueError(
+                f"keeta saveSpu {name!r}: {saved} (choice groups {group_ids} left unattached)"
+            )
+        back = await _signed_post(
+            page,
+            KEETA_SPU_ENDPOINT,
+            shop_id,
+            {"shopId": int(shop_id), "pageNum": 1, "pageSize": 200},
+        )
+        spu = next(
+            (
+                x
+                for x in ((back or {}).get("data") or {}).get("spuList") or []
+                if (x.get("name") or "").strip() == name.strip()
+            ),
+            None,
+        )
+        return {
+            "spu_id": spu.get("id") if spu else None,
+            "status": spu.get("status") if spu else None,
+            "sku_choice_groups": ((spu or {}).get("skuList") or [{}])[0].get(
+                "choiceGroupIdList"
+            ),
+            "choice_groups": made,
+            "save_spu": saved,
+        }
+    finally:
+        await page.close()
+
+
 # ── item image (Meituan "Venus" upload) ──────────────────────────────────────
 # Keeta rejects a foreign picUrl (`107000224 "Incorrect picture URL"`), so a photo
 # must be uploaded to keeta's own Venus store first, then attached to the SPU. The

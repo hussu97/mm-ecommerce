@@ -462,6 +462,51 @@ def create_keeta_item(
         raise typer.Exit(code=1)
 
 
+@app.command("create-keeta-sized-item")
+def create_keeta_sized_item(
+    shop_id: str = typer.Option(..., help="Keeta shop id (from SHOP_IDS)"),
+    category_id: str = typer.Option(..., help="Keeta shopCategory id (menu section)"),
+    item_json: str = typer.Option(
+        ...,
+        "--item-json",
+        help="Path to the JSON from the API's scripts.keeta_item_payload",
+    ),
+    backend_category_id: str = typer.Option(
+        "6669", "--backend-category-id", help="Platform backend category (MM: 6669)."
+    ),
+    active: bool = typer.Option(
+        False, "--active", help="Put it on-shelf immediately (default: off-shelf)."
+    ),
+) -> None:
+    """Create one SIZED Keeta item: its choice group(s) (sizes + prices, a size sold
+    out in MM created status 0), then the SPU at price 0 offering them, with the
+    Arabic name and EN/AR description. Off-shelf by default; refuses a duplicate
+    name. Attach the photo afterwards with `set-keeta-image --spu-id`. A live
+    storefront WRITE — deliberate, never part of a sweep."""
+    import json as _json
+
+    from .warm import create_keeta_sized_item_in_page
+
+    with open(item_json, encoding="utf-8") as fh:
+        item = _json.load(fh)
+    try:
+        result = asyncio.run(
+            create_keeta_sized_item_in_page(
+                shop_id=shop_id,
+                category_id=category_id,
+                backend_category_id=backend_category_id,
+                item=item,
+                active=active,
+            )
+        )
+    except (NeedsHumanLogin, NotLoggedInError) as exc:
+        logger.error("keeta create needs a headed login: %s", exc)
+        raise typer.Exit(code=1) from exc
+    print(_json.dumps(result, ensure_ascii=False, default=str))
+    if not result.get("spu_id"):
+        raise typer.Exit(code=1)
+
+
 @app.command("delete-keeta-item")
 def delete_keeta_item(
     shop_id: str = typer.Option(..., help="Keeta shop id (from SHOP_IDS)"),

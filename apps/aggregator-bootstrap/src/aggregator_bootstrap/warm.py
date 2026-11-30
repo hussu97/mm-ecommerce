@@ -275,6 +275,41 @@ async def create_keeta_item_in_page(
     return result if isinstance(result, dict) else {"raw": result}
 
 
+async def create_keeta_sized_item_in_page(
+    *,
+    shop_id: str,
+    category_id: str,
+    backend_category_id: str,
+    item: dict[str, Any],
+    active: bool = False,
+) -> dict[str, Any]:
+    """Create one sized Keeta item (choice groups + price-0 SPU) in-page. `item` is
+    the API's `scripts.keeta_item_payload` JSON: `{name, name_ar, description,
+    description_ar, groups:[…]}`. A live storefront write — deliberate command."""
+    from .engine import async_playwright
+    from .keeta_pull import create_keeta_sized_spu
+
+    async with async_playwright() as pw:
+        opened = await _open_persistent(pw, "keeta")
+        try:
+            result = await create_keeta_sized_spu(
+                opened.context,
+                shop_id=shop_id,
+                name=item["name"],
+                name_ar=item.get("name_ar"),
+                description=item.get("description"),
+                description_ar=item.get("description_ar"),
+                category_id=category_id,
+                backend_category_id=backend_category_id,
+                groups=item.get("groups") or [],
+                active=active,
+            )
+        finally:
+            await opened.close()
+    logger.info("keeta sized create result: %s", result)
+    return result
+
+
 async def delete_keeta_item_in_page(*, shop_id: str, spu_id: str) -> dict[str, Any]:
     """Delete one Keeta menu item in-page (mtgsig `deleteSpu`) and return the raw
     response. The reverse of `create_keeta_item_in_page` — the second half of the
