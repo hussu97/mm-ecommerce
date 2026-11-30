@@ -23856,6 +23856,11 @@
             "title": "Is Active",
             "type": "boolean"
           },
+          "is_available": {
+            "default": true,
+            "title": "Is Available",
+            "type": "boolean"
+          },
           "modifier_id": {
             "format": "uuid",
             "title": "Modifier Id",

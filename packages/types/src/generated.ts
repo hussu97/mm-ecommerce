@@ -18536,6 +18536,11 @@ export interface components {
             /** Is Active */
             is_active: boolean;
             /**
+             * Is Available
+             * @default true
+             */
+            is_available: boolean;
+            /**
              * Modifier Id
              * Format: uuid
              */

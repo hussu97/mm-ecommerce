@@ -24,6 +24,9 @@ export interface ModifierOption {
   calories: number | null;
   is_active: boolean;
   display_order: number;
+  /** False when no kitchen that can serve this shopper has it (API sets it on
+   * shopper reads). Absent = available. */
+  is_available?: boolean;
 }
 
 export interface Modifier {

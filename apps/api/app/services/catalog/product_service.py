@@ -28,7 +28,11 @@ from app.schemas.product import (
     ProductUpdate,
 )
 from app.services import indexnow_service
-from app.services.catalog import menu_group_service, product_cost_service
+from app.services.catalog import (
+    availability_service,
+    menu_group_service,
+    product_cost_service,
+)
 from app.services.catalog.storefront_visibility import (
     active_website_category_clause,
     resolve_union_ids,
@@ -149,6 +153,36 @@ def _product_load_options():
     ]
 
 
+async def _mark_sold_out_options(
+    db: AsyncSession,
+    responses: list[ProductResponse],
+    *,
+    branch_id: uuid.UUID | None,
+    union_ids: Sequence[uuid.UUID] | None,
+) -> list[ProductResponse]:
+    """Flag options the shopper cannot get (`is_available=False`) on product
+    responses, over the same branch set the product's own availability used:
+    the one kitchen when the pin resolved to one, else the union. One query for
+    the whole page. Without it the storefront offered a held-out size (750 g
+    Cookie Melt, 2026-11-30) that the basket then refused at checkout."""
+    branches = [branch_id] if branch_id is not None else list(union_ids or [])
+    options = [
+        opt
+        for r in responses
+        for pm in (getattr(r, "product_modifiers", None) or [])
+        for opt in (pm.modifier.options or [])
+    ]
+    if not branches or not options:
+        return responses
+    out = await availability_service.sold_out_option_ids(
+        db, [o.id for o in options], branch_ids=branches
+    )
+    for opt in options:
+        if opt.id in out:
+            opt.is_available = False
+    return responses
+
+
 async def get_all(
     db: AsyncSession,
     *,
@@ -197,6 +231,8 @@ async def get_all(
     # and then sort them, all to produce a number that cannot depend on order.
     # `joinedload(Product.category)` was adding a LEFT JOIN to it too.
     stmt = select(Product)
+    shopper_union: Sequence[uuid.UUID] | None = None
+    shopper = False
 
     if sort == "category":
         stmt = stmt.outerjoin(Category, Product.category_id == Category.id)
@@ -221,6 +257,7 @@ async def get_all(
         else:
             # Resolved once, for both the count and the page below.
             union_ids = await resolve_union_ids(db, branch_id, branch_ids=branch_ids)
+            shopper, shopper_union = True, union_ids
             web_clauses = website_product_visibility_clause(
                 branch_id, branch_ids=branch_ids, union_ids=union_ids
             )
@@ -297,7 +334,12 @@ async def get_all(
     result = await db.execute(stmt)
     products = result.scalars().unique().all()
 
-    return [ProductResponse.model_validate(p) for p in products], total
+    responses = [ProductResponse.model_validate(p) for p in products]
+    if shopper:
+        await _mark_sold_out_options(
+            db, responses, branch_id=branch_id, union_ids=shopper_union
+        )
+    return responses, total
 
 
 async def get_by_slug(
@@ -332,9 +374,13 @@ async def get_by_slug(
             ),
         )
     )
-    return ProductResponse.model_validate(product).model_copy(
+    response = ProductResponse.model_validate(product).model_copy(
         update={"is_available": available is not None}
     )
+    await _mark_sold_out_options(
+        db, [response], branch_id=branch_id, union_ids=union_ids
+    )
+    return response
 
 
 async def get_by_slug_admin(db: AsyncSession, slug: str) -> ProductResponse:
@@ -369,7 +415,12 @@ async def get_featured(
     )
     result = await db.execute(stmt)
     products = result.scalars().unique().all()
-    return [ProductResponse.model_validate(p) for p in products]
+    return await _mark_sold_out_options(
+        db,
+        [ProductResponse.model_validate(p) for p in products],
+        branch_id=branch_id,
+        union_ids=union_ids,
+    )
 
 
 async def get_cart_addons(

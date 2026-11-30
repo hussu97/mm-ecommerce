@@ -234,3 +234,27 @@ async def test_the_sitemap_can_list_every_page_but_the_shop_cannot():
     assert "branch_products" not in sitemap
     assert "sales_channels" in sitemap and "products.is_active" in sitemap
     assert "branch_products" in shop
+
+
+async def test_sold_out_options_are_flagged_over_the_shoppers_branches():
+    """A size marked out at every kitchen that can serve the shopper is shown
+    sold out (750 g Cookie Melt, 2026-11-30); one still on somewhere is not."""
+    import uuid as _uuid
+    from types import SimpleNamespace as NS
+    from unittest.mock import AsyncMock, patch
+
+    out_everywhere, still_on = _uuid.uuid4(), _uuid.uuid4()
+    opt_a = NS(id=out_everywhere, is_available=True)
+    opt_b = NS(id=still_on, is_available=True)
+    resp = NS(product_modifiers=[NS(modifier=NS(options=[opt_a, opt_b]))])
+    b1, b2 = _uuid.uuid4(), _uuid.uuid4()
+    with patch.object(
+        product_service.availability_service,
+        "sold_out_option_ids",
+        AsyncMock(return_value={out_everywhere}),
+    ) as sold_out:
+        await product_service._mark_sold_out_options(
+            AsyncMock(), [resp], branch_id=None, union_ids=[b1, b2]
+        )
+    assert sold_out.await_args.kwargs["branch_ids"] == [b1, b2]
+    assert (opt_a.is_available, opt_b.is_available) == (False, True)

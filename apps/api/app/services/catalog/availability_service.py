@@ -126,6 +126,37 @@ def unavailable_option_ids_at(branch_id: uuid.UUID):
     )
 
 
+async def sold_out_option_ids(
+    db: AsyncSession,
+    option_ids: "Sequence[uuid.UUID]",
+    *,
+    branch_ids: "Sequence[uuid.UUID]",
+) -> set[uuid.UUID]:
+    """Options marked out (expiry applied) at EVERY one of `branch_ids` — the
+    option-level twin of the catalogue's union rule: a size is sold out to a
+    shopper only when no kitchen that can serve them has it, which is exactly
+    what checkout (`unavailable_cart_lines` per candidate branch) enforces. An
+    empty branch set is "no shops here", never "everything is out"."""
+    ids = list(dict.fromkeys(branch_ids))
+    opts = list(dict.fromkeys(option_ids))
+    if not ids or not opts:
+        return set()
+    rows = await db.execute(
+        select(
+            BranchModifierOption.modifier_option_id,
+            func.count(func.distinct(BranchModifierOption.branch_id)),
+        )
+        .where(
+            BranchModifierOption.modifier_option_id.in_(opts),
+            BranchModifierOption.branch_id.in_(ids),
+            BranchModifierOption.is_in_stock.is_(False),
+            ~_lapsed(BranchModifierOption.out_of_stock_until),
+        )
+        .group_by(BranchModifierOption.modifier_option_id)
+    )
+    return {oid for oid, n in rows if n >= len(ids)}
+
+
 def unsellable_at_branch_subquery(branch_id: uuid.UUID):
     """
     Products this one branch cannot make, as a correlated predicate on `Product`.

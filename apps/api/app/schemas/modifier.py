@@ -20,6 +20,11 @@ class ModifierOptionResponse(BaseModel):
     calories: int | None
     is_active: bool
     display_order: int
+    #: Shopper-facing only: false when every kitchen that can serve this shopper
+    #: has the option marked out (`availability_service.sold_out_option_ids`),
+    #: so the storefront shows it sold out instead of letting it into a basket
+    #: that checkout would refuse. Always true where nothing computed it.
+    is_available: bool = True
 
 
 class ModifierResponse(BaseModel):

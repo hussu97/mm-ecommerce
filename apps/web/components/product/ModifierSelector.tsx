@@ -27,6 +27,15 @@ function isForcedSingleChoice(pm: ProductModifier): boolean {
   return pm.minimum_options === 1 && pm.maximum_options === 1;
 }
 
+/**
+ * Sold out for this shopper: every kitchen that could serve them has it marked
+ * out. Shown, but never selectable — checkout would refuse the line anyway, and
+ * finding that out at the payment step is the worse place to learn it.
+ */
+export function isSoldOut(option: { is_available?: boolean }): boolean {
+  return option.is_available === false;
+}
+
 function ModifierGroup({
   pm,
   selected,
@@ -95,14 +104,22 @@ function ModifierGroup({
           if (!effectiveUnique) {
             // Multi-qty stepper mode
             const qty = selectedForThis.filter(s => s.option_id === opt.id).length;
+            const soldOut = isSoldOut(opt);
             return (
               <div
                 key={opt.id}
                 className={`flex items-center justify-between p-2.5 border transition-colors ${
                   qty > 0 ? 'border-primary bg-primary/5' : 'border-gray-200'
-                }`}
+                } ${soldOut ? 'opacity-50' : ''}`}
               >
-                <span className="text-sm font-body text-gray-700">{optionName}</span>
+                <span className="text-sm font-body text-gray-700">
+                  {optionName}
+                  {soldOut && (
+                    <span className="ms-2 text-[11px] uppercase tracking-wider text-gray-500">
+                      {t('product.out_of_stock')}
+                    </span>
+                  )}
+                </span>
                 <div className="flex items-center gap-3">
                   {opt.price > 0 && (
                     <span className="text-xs font-body text-primary">{priceLabel(opt.price)}</span>
@@ -120,7 +137,7 @@ function ModifierGroup({
                     <button
                       type="button"
                       onClick={() => onIncrement(pm.modifier_id, opt.id)}
-                      disabled={total >= pm.maximum_options}
+                      disabled={soldOut || total >= pm.maximum_options}
                       className="w-6 h-6 flex items-center justify-center border border-gray-300 text-gray-600 disabled:opacity-30 hover:border-primary hover:text-primary transition-colors"
                     >
                       +
@@ -133,13 +150,16 @@ function ModifierGroup({
 
           // Unique mode: existing radio / checkbox UI
           const isSelected = selectedForThis.some(s => s.option_id === opt.id);
+          const soldOut = isSoldOut(opt);
           return (
             <label
               key={opt.id}
-              className={`flex items-center justify-between p-2.5 border cursor-pointer transition-colors ${
-                isSelected
-                  ? 'border-primary bg-primary/5'
-                  : 'border-gray-200 hover:border-gray-300'
+              className={`flex items-center justify-between p-2.5 border transition-colors ${
+                soldOut
+                  ? 'border-gray-200 opacity-50 cursor-not-allowed'
+                  : isSelected
+                    ? 'border-primary bg-primary/5 cursor-pointer'
+                    : 'border-gray-200 hover:border-gray-300 cursor-pointer'
               }`}
             >
               <div className="flex items-center gap-2.5">
@@ -147,11 +167,17 @@ function ModifierGroup({
                   type={isSingle ? 'radio' : 'checkbox'}
                   name={isSingle ? `mod-${pm.modifier_id}` : undefined}
                   checked={isSelected}
+                  disabled={soldOut}
                   onChange={e => onSelect(pm.modifier_id, opt.id, e.target.checked)}
-                  aria-label={`${optionName}${opt.price > 0 ? ` — ${priceLabel(opt.price)}` : ''}`}
+                  aria-label={`${optionName}${opt.price > 0 ? ` — ${priceLabel(opt.price)}` : ''}${soldOut ? ` — ${t('product.out_of_stock')}` : ''}`}
                   className="accent-primary"
                 />
                 <span className="text-sm font-body text-gray-700">{optionName}</span>
+                {soldOut && (
+                  <span className="text-[11px] font-body uppercase tracking-wider text-gray-500">
+                    {t('product.out_of_stock')}
+                  </span>
+                )}
               </div>
               {opt.price > 0 && (
                 <span className="text-xs font-body text-primary">{priceLabel(opt.price)}</span>
@@ -182,7 +208,7 @@ export function ModifierSelector({ product, onChange }: Props) {
     productModifiers.flatMap((pm) => {
       if (!isForcedSingleChoice(pm)) return [];
       const active = pm.modifier.options
-        .filter((o) => o.is_active)
+        .filter((o) => o.is_active && !isSoldOut(o))
         .sort((a, b) => Number(a.price) - Number(b.price) || a.display_order - b.display_order);
       const cheapest = active[0];
       return cheapest ? [{ modifier_id: pm.modifier_id, option_id: cheapest.id }] : [];
@@ -251,7 +277,15 @@ export function ModifierSelector({ product, onChange }: Props) {
     [productModifiers, product.name],
   );
 
+  const isOptionSoldOut = (modifierId: string, optionId: string) => {
+    const option = productModifiers
+      .find(p => p.modifier_id === modifierId)
+      ?.modifier.options.find(o => o.id === optionId);
+    return option ? isSoldOut(option) : false;
+  };
+
   const handleSelect = (modifierId: string, optionId: string, checked: boolean) => {
+    if (checked && isOptionSoldOut(modifierId, optionId)) return;
     // Same reasoning as `handleIncrement`: only a tick that will actually stick
     // counts, and the decision is made out here so the updater stays pure.
     if (checked) {
@@ -284,6 +318,7 @@ export function ModifierSelector({ product, onChange }: Props) {
   };
 
   const handleIncrement = (modifierId: string, optionId: string) => {
+    if (isOptionSoldOut(modifierId, optionId)) return;
     // A press that hits the group's ceiling changes nothing, so it is not a
     // pick. Checked out here rather than inside the updater: React may run an
     // updater more than once, and an event fired from inside one is an event
