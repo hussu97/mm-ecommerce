@@ -1205,6 +1205,18 @@ async def _foodics_marketplace_parity(
                 await fp.provider.set_price_tag_modifier_option_price(
                     fp.FOODICS_GRUBTECH_PRICE_TAG_ID, str(remote["id"]), float(price)
                 )
+                # Record Foodics option id → MM option. GrubOps order lines carry
+                # the Foodics id as `externalId`; an option created in MM first
+                # gets a Foodics-minted id, and this row is how its sales map.
+                await catalog_mapping._upsert(  # noqa: SLF001 — one recorder
+                    db,
+                    system=TARGET_FOODICS,
+                    external_ref=str(remote["id"]),
+                    external_name=option.name,
+                    mm_kind=catalog_mapping.KIND_OPTION,
+                    modifier_option_id=option.id,
+                    approve=True,
+                )
                 done[option.sku] = str(price)
         return done
 

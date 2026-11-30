@@ -444,6 +444,38 @@ async def _reverse_maps(
             select(ModifierOption.id).where(ModifierOption.id.in_(uuids))
         ):
             options[str(oid)] = {"modifier_option_id": oid}
+    # `externalId` is really the FOODICS id GrubTech pulled the item from. It
+    # equals MM's uuid only for the catalogue MM originally imported from Foodics;
+    # anything created in MM first and copied to Foodics (the sized Cookie Melts,
+    # 2026-11-30) has a Foodics-minted id, so it resolves through the approved
+    # Foodics mapping instead. Without this every such size line resolved to
+    # nothing and consumed no stock (AGG-20261130-032).
+    # Map rows store refs lower-cased (`normalize_ref`); key results by the id
+    # exactly as the line carried it.
+    unresolved = {
+        str(x).strip().lower(): str(x)
+        for x in external_ids or ()
+        if str(x) not in products and str(x) not in options
+    }
+    if unresolved:
+        rows = await db.execute(
+            select(
+                ExternalItemMap.external_ref,
+                ExternalItemMap.mm_kind,
+                ExternalItemMap.product_id,
+                ExternalItemMap.modifier_option_id,
+            ).where(
+                ExternalItemMap.system == "foodics",
+                ExternalItemMap.external_ref.in_(list(unresolved)),
+                ExternalItemMap.approved.is_(True),
+            )
+        )
+        for ref, kind, pid, oid in rows:
+            key = unresolved.get(str(ref), str(ref))
+            if kind == KIND_OPTION and oid is not None:
+                options[key] = {"modifier_option_id": oid}
+            elif kind == KIND_PRODUCT and pid is not None:
+                products[key] = pid
     return products, options
 
 

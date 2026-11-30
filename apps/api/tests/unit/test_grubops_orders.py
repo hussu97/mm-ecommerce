@@ -1455,3 +1455,33 @@ def test_only_a_foodics_payload_reads_as_built_from_foodics():
     assert g._built_from_foodics({"_fallback": {"source": "foodics"}})
     assert not g._built_from_foodics({"orderHeader": {}})
     assert not g._built_from_foodics(None)
+
+
+async def test_reverse_maps_resolves_foodics_minted_external_id():
+    """A size created in MM first carries a Foodics-minted `externalId`
+    (AGG-20261130-032): it must resolve through the approved Foodics map."""
+    import uuid as _uuid
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.services.grubops import grubops_orders_service as g
+
+    foodics_option = "A3592141-BF8F-47E9-A346-24793E83650B"
+    mm_option = _uuid.uuid4()
+    results = [
+        [],  # MM products by uuid
+        [],  # MM options by uuid
+        [(foodics_option.lower(), "option", None, mm_option)],  # foodics map
+    ]
+
+    def _res(rows):
+        r = MagicMock()
+        r.__iter__ = lambda self: iter(rows)
+        return r
+
+    db = MagicMock()
+    db.execute = AsyncMock(side_effect=[_res(x) for x in results])
+    products, options = await g._reverse_maps(
+        db, set(), set(), external_ids={foodics_option}
+    )
+    assert products == {}
+    assert options == {foodics_option: {"modifier_option_id": mm_option}}
