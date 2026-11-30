@@ -755,6 +755,8 @@ class DeliverooClient(BaseAggregatorClient):
         image_s3key: str | None = None,
         category_name: str | None = None,
         publish: bool = False,
+        modifier_groups: list[dict[str, Any]] | None = None,
+        new_item_price_minor: bool = False,
     ) -> dict[str, Any]:
         """Create-or-update ONE item in a self-serve draft, then PATCH the WHOLE draft
         back and (optionally) publish.
@@ -808,13 +810,8 @@ class DeliverooClient(BaseAggregatorClient):
             # a fresh 11-char base36 id matches that shape. The rest of the fields are
             # the item schema the draft PATCH round-trips (captured live 2026-09-15) —
             # omitting `type`/`product_type` makes the item render as an empty row.
-            new_id = uuid.uuid4().int
-            b36 = ""
-            while new_id and len(b36) < 11:
-                new_id, r = divmod(new_id, 36)
-                b36 = "0123456789abcdefghijklmnopqrstuvwxyz"[r] + b36
             target = {
-                "id": b36 or "0",
+                "id": _new_b36_id(),
                 "plu": str(plu or ""),
                 "ian": "",
                 "barcodes": [],
@@ -876,8 +873,20 @@ class DeliverooClient(BaseAggregatorClient):
                 pi["price"] = new_price
                 target["price_info"] = pi
                 price_status = f"updated ({'minor' if minor else 'major'} units)"
+            elif is_new and new_item_price_minor:
+                # The caller vouches for the unit (AED menus are minor units,
+                # verified live: 4000 = AED 40). A sized item is 0 here anyway —
+                # its price lives on its sizes.
+                pi = target.get("price_info") or {}
+                pi["price"] = int(round(float(price) * 100))
+                target["price_info"] = pi
+                price_status = "set (minor units, new item)"
             else:
                 price_status = "skipped (unit unknown on new/priceless item)"
+
+        modifiers_status: dict[str, Any] = {}
+        if modifier_groups:
+            modifiers_status = _upsert_size_modifiers(menu, target, modifier_groups)
 
         # New item: link it into its category, adapting to the draft's own link shape.
         category_status = "n/a (existing item)"
@@ -930,6 +939,7 @@ class DeliverooClient(BaseAggregatorClient):
             "category": category_status,
             "published": published,
             "patch_ok": bool(patched) or patched is None,
+            "modifiers": modifiers_status,
         }
 
     async def request_raw(
@@ -2110,3 +2120,140 @@ class DeliverooClient(BaseAggregatorClient):
 #: The module-level singleton, matching the careem/grubops/foodics providers —
 #: stateless (the session is passed per call), so sharing it is free.
 provider = DeliverooClient()
+
+
+def _new_b36_id(length: int = 11) -> str:
+    """A fresh Deliveroo-shaped id: short lowercase base36, like `mks94r8szs`."""
+    n = uuid.uuid4().int
+    out = ""
+    while n and len(out) < length:
+        n, r = divmod(n, 36)
+        out = "0123456789abcdefghijklmnopqrstuvwxyz"[r] + out
+    return out or "0"
+
+
+def _loc_en(value: Any) -> str:
+    if isinstance(value, dict):
+        value = value.get("en") or ""
+    return " ".join(str(value or "").strip().lower().split())
+
+
+def _upsert_size_modifiers(
+    menu: dict[str, Any], item: dict[str, Any], groups: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Attach MM's modifier groups to one draft item, in place. Pure (no I/O).
+
+    Deliveroo's self-serve model (read live from the DSO draft 2026-11-30):
+    a group is a `menu.modifiers[]` row `{id, name:{en,ar}, description,
+    min_selection, max_selection, repeatable, item_ids, type}` — a priced
+    single-choice group is `type: "size-modification"` — and each option is a
+    `type: "CHOICE"` row in `menu.items`, SHARED across groups, whose price per
+    group is an override `{type:"MODIFIER", id:<modifier id>, price:<minor>,
+    plu:"", context_id:""}` in its `price_info.overrides` (its own price stays 0).
+    The item lists its groups in `modifier_ids`.
+
+    Idempotent: a group already on the item under the same English name is
+    updated (its options' overrides re-priced, missing options added), never
+    duplicated; a CHOICE item of the same English name is reused (that is how
+    the existing "3 Pieces" choices are shared across the brownie groups).
+
+    `groups` = `[{name, name_ar, min, max, options:[{name, name_ar, price,
+    sold_out}]}]` (`portal_options.groups_to_json`). A sold-out option is left
+    OFF the group: the self-serve draft has no per-choice availability field we
+    have seen written (`availability` is null on every item), so listing it would
+    make it orderable.
+    """
+    items: list[dict[str, Any]] = menu.setdefault("items", [])
+    mods: list[dict[str, Any]] = menu.setdefault("modifiers", [])
+    by_id = {m.get("id"): m for m in mods}
+    choice_template = next((i for i in items if i.get("type") == "CHOICE"), None)
+    report: dict[str, Any] = {}
+    item.setdefault("modifier_ids", [])
+    for g in groups:
+        attached = [by_id.get(mid) for mid in item["modifier_ids"]]
+        mod = next(
+            (m for m in attached if m and _loc_en(m.get("name")) == _loc_en(g["name"])),
+            None,
+        )
+        created = mod is None
+        if created:
+            single = int(g.get("max") or 1) == 1
+            mod = {
+                "id": _new_b36_id(),
+                "name": {"en": g["name"], "ar": g.get("name_ar") or g["name"]},
+                "description": None,
+                "min_selection": int(g.get("min") or 0),
+                "max_selection": int(g.get("max") or 1),
+                "repeatable": False,
+                "item_ids": [],
+                "type": "size-modification" if single else "add-on",
+            }
+            mods.append(mod)
+            by_id[mod["id"]] = mod
+            item["modifier_ids"].append(mod["id"])
+        listed, omitted = [], []
+        for o in g.get("options") or []:
+            if o.get("sold_out"):
+                omitted.append(o["name"])
+                continue
+            choice = next(
+                (
+                    i
+                    for i in items
+                    if i.get("type") == "CHOICE"
+                    and _loc_en(i.get("name")) == _loc_en(o["name"])
+                ),
+                None,
+            )
+            if choice is None:
+                choice = {
+                    k: v
+                    for k, v in (choice_template or {}).items()
+                    if k not in ("id", "name", "operational_name", "price_info")
+                }
+                choice.update(
+                    {
+                        "id": _new_b36_id(),
+                        "name": {"en": o["name"], "ar": o.get("name_ar") or o["name"]},
+                        "operational_name": o["name"],
+                        "price_info": {"price": 0, "overrides": []},
+                        "type": "CHOICE",
+                        "plu": "",
+                        "modifier_ids": [],
+                    }
+                )
+                choice.setdefault("image", {"is_ai_enhanced": False})
+                items.append(choice)
+            pi = choice.setdefault("price_info", {"price": 0, "overrides": []})
+            overrides = pi.setdefault("overrides", [])
+            minor = int(round(float(o["price"]) * 100))
+            ov = next(
+                (
+                    x
+                    for x in overrides
+                    if x.get("type") == "MODIFIER" and x.get("id") == mod["id"]
+                ),
+                None,
+            )
+            if ov is None:
+                overrides.append(
+                    {
+                        "type": "MODIFIER",
+                        "id": mod["id"],
+                        "price": minor,
+                        "plu": "",
+                        "context_id": "",
+                    }
+                )
+            else:
+                ov["price"] = minor
+            if choice["id"] not in mod["item_ids"]:
+                mod["item_ids"].append(choice["id"])
+            listed.append(f"{o['name']}={minor}")
+        report[g["name"]] = {
+            "modifier_id": mod["id"],
+            "created": created,
+            "listed": listed,
+            "omitted_sold_out": omitted,
+        }
+    return report

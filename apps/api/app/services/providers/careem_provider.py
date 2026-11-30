@@ -740,8 +740,10 @@ class CareemClient(BaseAggregatorClient):
         The group links to the parent via `products:[{productId}]` (note the key is
         `productId`, NOT `id` — `id` makes the server resolve product 0 and 404).
 
-        `options` is a list of `{"name", "price", "name_ar"}` dicts (display order =
-        list order). Each is expanded to the required Careem shape (`catalogId`,
+        `options` is a list of `{"name", "price", "name_ar", "status"?}` dicts
+        (display order = list order; `status` defaults to "ACTIVE" — pass
+        "INACTIVE" to create a size that is listed but not orderable, e.g. a size
+        held out of stock in MM). Each is expanded to the required Careem shape (`catalogId`,
         `status:"ACTIVE"`, `priority`, `nameLocalized`). The option `price` DOES
         stick — for a price-carrying quantity group (base-0 item) that is the item's
         real price; for a flavour group the options are price 0.
@@ -759,7 +761,7 @@ class CareemClient(BaseAggregatorClient):
                 "price": o.get("price", 0),
                 "catalogId": catalog_id,
                 "priority": i + 1,
-                "status": "ACTIVE",
+                "status": o.get("status") or "ACTIVE",
                 "nameLocalized": {"en": o["name"], "ar": o.get("name_ar") or o["name"]},
             }
             for i, o in enumerate(options)
