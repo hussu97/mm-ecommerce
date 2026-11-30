@@ -950,6 +950,24 @@ class DeliverooClient(BaseAggregatorClient):
             "modifiers": modifiers_status,
         }
 
+    async def selfserve_remove_items(
+        self, session: LoadedSession, *, draft: dict[str, Any], item_ids: list[str]
+    ) -> dict[str, Any]:
+        """Take items off a self-serve draft menu (staged; publish separately).
+
+        Unlinks them from every category; the draft then drops an item no category
+        lists (observed live 2026-11-30), so this is how an item is retired from
+        the DSO menu. Shared CHOICE items and other items are untouched."""
+        menu = draft.get("menu") or {}
+        removed = _unlink_items(menu, set(item_ids))
+        body = {
+            "last_updated_at": draft.get("updated_at") or draft.get("last_updated_at"),
+            "name": draft.get("name"),
+            "menu": menu,
+        }
+        await self.selfserve_patch_draft(session, str(draft.get("drn_id")), body)
+        return {"unlinked": removed}
+
     async def request_raw(
         self,
         session: LoadedSession,
@@ -2265,3 +2283,15 @@ def _upsert_size_modifiers(
             "omitted_sold_out": omitted,
         }
     return report
+
+
+def _unlink_items(menu: dict[str, Any], item_ids: set[str]) -> list[str]:
+    """Pure: drop `item_ids` from every category's `item_ids`; return those removed."""
+    removed: list[str] = []
+    for cat in menu.get("categories") or []:
+        ids = cat.get("item_ids")
+        if isinstance(ids, list):
+            keep = [i for i in ids if i not in item_ids]
+            removed.extend(i for i in ids if i in item_ids)
+            cat["item_ids"] = keep
+    return sorted(set(removed))

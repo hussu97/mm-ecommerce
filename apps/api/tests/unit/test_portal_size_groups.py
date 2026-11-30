@@ -135,3 +135,17 @@ def test_deliveroo_upsert_is_idempotent_and_shares_choices():
     assert len(choices) == 3  # "250/500/750 grams" shared by both items' groups
     for c in choices:
         assert len(c["price_info"]["overrides"]) == 2  # one override per group
+
+
+def test_deliveroo_unlink_items_only_touches_targets():
+    from app.services.providers.deliveroo_provider import _unlink_items
+
+    menu = {
+        "categories": [
+            {"id": "c1", "item_ids": ["old1", "new1", "old2"]},
+            {"id": "c2", "item_ids": ["x"]},
+        ]
+    }
+    assert _unlink_items(menu, {"old1", "old2"}) == ["old1", "old2"]
+    assert menu["categories"][0]["item_ids"] == ["new1"]
+    assert menu["categories"][1]["item_ids"] == ["x"]
