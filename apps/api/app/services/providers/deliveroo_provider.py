@@ -890,7 +890,15 @@ class DeliverooClient(BaseAggregatorClient):
 
         # New item: link it into its category, adapting to the draft's own link shape.
         category_status = "n/a (existing item)"
-        if is_new and category_name:
+        linked = any(
+            target["id"] in (c.get("item_ids") or [])
+            or target["id"]
+            in [x.get("id") if isinstance(x, dict) else x for x in c.get("items") or []]
+            for c in menu.get("categories") or []
+        )
+        if category_name and linked:
+            category_status = "already linked"
+        if category_name and not linked:
             cats = menu.get("categories") or []
             cat = next(
                 (

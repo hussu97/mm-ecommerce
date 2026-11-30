@@ -675,7 +675,8 @@ def build_keeta_choice_group_payload(
         "maxNumber": int(group.get("max") or 1),
         "auditStatus": 1,
         "appliedSpuList": [],
-        "categoryId": [],
+        # NOT the form's `categoryId: []` — the save deserialises it as a Long and
+        # rejects an array (live 2026-11-30); omitted, the group saves.
         "newCreate": 0,
         "priceType": 1,
         "sourceLanguageType": "en",
@@ -735,6 +736,20 @@ def with_keeta_translations(
             }
         )
     return out
+
+
+def keeta_group_signature(group: dict) -> tuple:
+    """(name, ((option, price), …)) for an MM group JSON or a live Keeta group,
+    prices compared as numbers — the identity a shared group must match. Pure."""
+    from decimal import Decimal
+
+    opts = group.get("options")
+    if opts is None:
+        opts = group.get("choiceGroupSkuList") or []
+    return (
+        group.get("name"),
+        tuple((o.get("name"), Decimal(str(o.get("price") or 0))) for o in opts),
+    )
 
 
 async def _signed_post(page: Any, endpoint: str, shop_id: Any, payload: dict) -> Any:
@@ -798,7 +813,29 @@ async def create_keeta_sized_spu(
         group_ids: list[int] = []
         made: list[dict] = []
         for g in groups:
-            before = {x.get("id") for x in await _list_choice_groups(page, shop_id)}
+            current = await _list_choice_groups(page, shop_id)
+            # Keeta refuses a second group of the same name in a shop (207000613
+            # "Group names cannot be duplicate", live 2026-11-30), so a group that
+            # already carries exactly these sizes at these prices is SHARED: the
+            # sized items of one family (every Cookie Melt flavour) offer the one
+            # "Your Choice of Size". Same name, different sizes/prices → refuse.
+            same_name = [x for x in current if x.get("name") == g["name"]]
+            if same_name:
+                want = keeta_group_signature(g)
+                match = next(
+                    (x for x in same_name if keeta_group_signature(x) == want), None
+                )
+                if match is None:
+                    raise ValueError(
+                        f"keeta: group {g['name']!r} exists with different sizes/"
+                        f"prices ({[x.get('id') for x in same_name]}); not reusing"
+                    )
+                group_ids.append(int(match["id"]))
+                made.append(
+                    {"id": match["id"], "name": match.get("name"), "reused": True}
+                )
+                continue
+            before = {x.get("id") for x in current}
             res = await _signed_post(
                 page,
                 KEETA_CHOICE_GROUP_SAVE_ENDPOINT,

@@ -1579,6 +1579,7 @@ async def enrich_existing_item(
                 try:
                     noon_image_path = await np.provider.upload_menu_item_image(
                         session,
+                        menu_code=menu_code,
                         image_bytes=image_bytes,
                         filename=f"{product.sku or _norm(product.name)}.{ext}",
                         content_type=ctype,
@@ -1644,9 +1645,12 @@ async def enrich_existing_item(
                 "staged on the draft (no publish)."
             )
             return out
-        cat_name = await menu_group_service.integrator_l1_group_for_product(
+        l1_group = await menu_group_service.integrator_l1_group_for_product(
             db, product.id
         )
+        # The group's NAME — the object itself never matched a draft category, so
+        # a created item landed in no category (fixed 2026-11-30).
+        cat_name = l1_group.name if l1_group is not None else None
         # Image: upload the product photo to deliveroo's own CDN, then set the
         # returned cdn_url/s3key on the item. Deliveroo runs automated photo QA, so a
         # real photo is required — a rejected upload raises and we fall back to no
@@ -1671,11 +1675,19 @@ async def enrich_existing_item(
                         filename=f"{product.sku or _norm(product.name)}.{ext}",
                         content_type=ctype,
                     )
+                    # A photo still under Deliveroo's automated review comes back
+                    # "pending" (enhance then 400s "not in rejected state"). Waiting
+                    # here would hold this DB transaction open past prod's
+                    # idle-in-transaction limit (it killed the connection, live
+                    # 2026-11-30), so a pending photo is reported and the sync is
+                    # simply re-run once the review settles.
                     # Deliveroo's photo QA rejects some good photos (e.g. a non-white
                     # background). When it does, run its own "Enhance photo" AI on the
                     # uploaded s3 key to get an approved image — an image is only
                     # attachable once its status is approved.
-                    if up.get("status") != "approved" and up.get("s3key"):
+                    if up.get("status") not in ("approved", "pending") and up.get(
+                        "s3key"
+                    ):
                         logger.info(
                             "deliveroo image rejected (%s) for %s; enhancing",
                             up.get("reject_reasons"),
@@ -1684,7 +1696,9 @@ async def enrich_existing_item(
                         up = await dp.provider.selfserve_enhance_image(
                             session, draft_id=draft_id, image_s3_key=up["s3key"]
                         )
-                    if up.get("status") == "approved" and up.get("cdn_url"):
+                    if up.get("status") == "pending":
+                        image_status = "pending review (re-run to attach)"
+                    elif up.get("status") == "approved" and up.get("cdn_url"):
                         image_cdn_url = up.get("cdn_url")
                         image_s3key = up.get("s3key")
                         image_status = "uploaded"
@@ -2473,25 +2487,13 @@ async def _create_on_noon(
     noon_id = new_item.get("itemCode") if new_item else None
     if modifier_codes:
         plan["modifier_codes"] = modifier_codes
-    # A size held out in MM is listed but out of stock (`isOos`) on its option item.
+    # A size held out in MM is listed but out of stock. noon's out-of-stock is NOT
+    # a menu field (an `isOos` item edit is ignored — live 2026-11-30); it is per
+    # OUTLET, set from the orders app (`outlet/oos`), and only on a published item.
+    # So the codes are handed back for `noon_provider.set_outlet_items_oos` once
+    # noon has approved the version.
     if sold_out_codes:
-        items_now = {
-            i.get("itemCode"): i
-            for i in ((created or {}).get("data") or {}).get("items") or []
-        }
-        marked = []
-        for code in sold_out_codes:
-            item = items_now.get(code)
-            if item is None:
-                continue
-            try:
-                await np.provider.update_menu_item(
-                    session, menu_code=menu_code, item=item, is_oos=True, publish=False
-                )
-                marked.append(code)
-            except Exception as exc:  # noqa: BLE001 — reported, never unwinds
-                logger.warning("noon option oos failed for %s: %s", code, exc)
-        plan["sold_out_options"] = marked
+        plan["sold_out_option_codes"] = sold_out_codes
     if noon_id:
         await catalog_mapping._upsert(  # noqa: SLF001 — one recorder, reused
             db,
@@ -2521,6 +2523,7 @@ async def _create_on_noon(
             try:
                 noon_image_path = await np.provider.upload_menu_item_image(
                     session,
+                    menu_code=menu_code,
                     image_bytes=image_bytes,
                     filename=f"{product.sku or _norm(product.name)}.{ext}",
                     content_type=ctype,

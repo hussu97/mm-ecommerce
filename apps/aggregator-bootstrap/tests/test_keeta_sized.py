@@ -49,3 +49,25 @@ def test_translations_overlay():
     assert out["nameTranslation"] == "كوكيز لوتس ميلت"
     assert out["description"] == "Warm" and out["descriptionTranslation"] == "دافئ"
     assert out["descTargetLanguageType"] == "ar" and out["targetLanguageType"] == "ar"
+
+
+def test_group_signature_matches_live_group_across_price_formats():
+    from aggregator_bootstrap.keeta_pull import keeta_group_signature
+
+    mm = {
+        "name": "Your Choice of Size",
+        "options": [
+            {"name": "250 grams", "price": "45.00"},
+            {"name": "500 grams", "price": "75.00"},
+        ],
+    }
+    live = {
+        "name": "Your Choice of Size",
+        "choiceGroupSkuList": [
+            {"name": "250 grams", "price": "45"},
+            {"name": "500 grams", "price": "75"},
+        ],
+    }
+    assert keeta_group_signature(mm) == keeta_group_signature(live)
+    live["choiceGroupSkuList"][1]["price"] = "79"
+    assert keeta_group_signature(mm) != keeta_group_signature(live)
