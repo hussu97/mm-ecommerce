@@ -22,7 +22,10 @@ option on a portal is an option no order can map.
 
 Sold out is MM's own availability at the branch (`availability_service`), so a
 size held out in MM (a staff hold, or auto off-sale) is created unavailable on
-the portal instead of on sale.
+the portal instead of on sale. How each portal shows it differs: careem INACTIVE,
+keeta choice-sku status 0, deliveroo leaves it off the group (its customer menu
+hides sold-out sizes anyway), noon marks the option item out per OUTLET after the
+menu version is approved (`noon_provider.set_outlet_items_oos`).
 """
 
 from __future__ import annotations

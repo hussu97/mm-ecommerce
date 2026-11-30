@@ -42,7 +42,11 @@ WORKDIR /app
 # that cache only holds the unused bundled chromium), not the firefox/webkit an
 # all-browsers base would carry. `xvfb`/`xauth` give real Chrome a virtual display
 # so it runs HEADED (anti-bot edges drop headless).
-RUN pip install --no-cache-dir "playwright>=1.52" \
+# PINNED to the version the live worker runs (1.64.1). Unpinned, a new release's
+# node driver needs libatomic.so.1, which python:3.12-slim (trixie) lacks, and the
+# image build fails — which blocks EVERY API deploy (deploy-gcp needs this build).
+# Bump deliberately, together with any OS libs the new driver needs.
+RUN pip install --no-cache-dir "playwright==1.64.1" \
  && playwright install --with-deps chrome \
  && apt-get update \
  && apt-get install -y --no-install-recommends xvfb xauth \
