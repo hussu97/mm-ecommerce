@@ -1263,6 +1263,63 @@ async def test_match_product_blank_name_skips_db(no_override):
     assert db.calls == 0  # no query for an empty name
 
 
+async def test_match_product_falls_back_to_arabic_name(no_override):
+    """Deliveroo handed back a line in the customer's language — "علبة براونيز
+    مشكلة من 3 قطع", FG0040's own Arabic name — and the English-only match left it
+    Uncategorised with no stock moved (AGG-20261121-103). After the name and SKU
+    miss, the catalogue's Arabic translation resolves it."""
+
+    class _ArabicDB(_MatchDB):
+        def __init__(self, ar_hit):
+            super().__init__(name_hit=None, sku_hit=None)
+            self._hits.append(ar_hit)
+            self.statements = []
+
+        async def execute(self, stmt):
+            self.statements.append(str(stmt))
+            return await super().execute(stmt)
+
+    pid = uuid.uuid4()
+    db = _ArabicDB(ar_hit=(pid, "FG0040"))
+    assert await promote._match_product(
+        db, "deliveroo", "علبة براونيز مشكلة من 3 قطع"
+    ) == (pid, "FG0040")
+    assert db.calls == 3  # name, SKU, then the Arabic translation
+    assert "translations" in db.statements[2]
+
+
+class _OptionRowsDB:
+    """Fake db answering `_match_product_option`'s one option query."""
+
+    def __init__(self, rows):
+        self._rows = rows
+
+    async def execute(self, _stmt):
+        rows = self._rows
+
+        class _R:
+            def all(self):
+                return rows
+
+        return _R()
+
+
+async def test_match_product_option_resolves_arabic_pick():
+    """The same Deliveroo order's box picks came as "براوني فيريرو" — the Ferrero
+    Brownie option's own Arabic name. English names are tried first; the Arabic
+    names of the line product's options are the fallback."""
+    ferrero, fudge = uuid.uuid4(), uuid.uuid4()
+    rows = [
+        (ferrero, "Ferrero Brownie", "براوني فيريرو"),
+        (fudge, "Fudge Brownie", "براوني فادج"),
+    ]
+    db = _OptionRowsDB(rows)
+    pid = uuid.uuid4()
+    assert await promote._match_product_option(db, pid, "براوني فيريرو") == ferrero
+    assert await promote._match_product_option(db, pid, "Fudge Brownie") == fudge
+    assert await promote._match_product_option(db, pid, "براوني التوت") is None
+
+
 async def test_approved_override_wins_over_name_match(monkeypatch):
     """An approved map override short-circuits the direct match entirely."""
     override_pid = uuid.uuid4()

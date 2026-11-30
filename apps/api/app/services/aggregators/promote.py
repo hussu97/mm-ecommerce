@@ -713,7 +713,13 @@ async def _match_product(
     1. an **approved** `external_item_map` override — a human's curated mapping,
        the place to fix a name the catalogue spells differently (a size-suffixed
        variant like "… (500 grams)", say);
-    2. a direct exact (case-insensitive) product name, then SKU, match.
+    2. a direct exact (case-insensitive) product name, then SKU, match;
+    3. the product's own Arabic name (`translations.ar.name`). A marketplace can
+       hand back the line in the CUSTOMER's language — Deliveroo sent
+       "علبة براونيز مشكلة من 3 قطع" for FG0040 Mix Brownies Box Of 3
+       (AGG-20261121-103, AGG-20261125-005) — and an unmatched line lands in the
+       dashboard's "Uncategorised" bucket and moves no stock. The catalogue
+       already carries that exact Arabic name, so match it like the English one.
 
     Whatever the outcome, the name is recorded as a map *proposal* so an unmapped
     or newly-seen item surfaces in the review queue rather than silently staying
@@ -739,6 +745,18 @@ async def _match_product(
         hit = (
             await db.execute(
                 select(Product.id, Product.sku).where(Product.sku == name).limit(1)
+            )
+        ).first()
+    if hit is None:
+        hit = (
+            await db.execute(
+                select(Product.id, Product.sku)
+                .where(
+                    func.lower(Product.translations["ar"]["name"].astext)
+                    == name.lower()
+                )
+                .order_by(Product.is_active.desc(), Product.id)
+                .limit(1)
             )
         ).first()
     guess = hit[0] if hit is not None else None
@@ -786,7 +804,11 @@ async def _match_product_option(
         return None
     rows = (
         await db.execute(
-            select(ModifierOption.id, ModifierOption.name)
+            select(
+                ModifierOption.id,
+                ModifierOption.name,
+                ModifierOption.translations["ar"]["name"].astext,
+            )
             .join(
                 ProductModifier,
                 ProductModifier.modifier_id == ModifierOption.modifier_id,
@@ -797,7 +819,14 @@ async def _match_product_option(
             )
         )
     ).all()
-    return _pick_product_option([(row[0], row[1]) for row in rows], name)
+    picked = _pick_product_option([(row[0], row[1]) for row in rows], name)
+    if picked is not None:
+        return picked
+    # A pick in the customer's language ("براوني فيريرو" = Ferrero Brownie) —
+    # resolved against the same options' own Arabic names, English first.
+    return _pick_product_option(
+        [(row[0], row[2]) for row in rows if len(row) > 2 and row[2]], name
+    )
 
 
 def _option_fold(name: str | None) -> str:
