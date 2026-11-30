@@ -8,7 +8,9 @@ dependencies = [
     "httpx>=0.28",
     "typer>=0.12",
     "pydantic-settings>=2.6",
-    "sentry-sdk>=2.0",
+    # <3: 3.0 dropped `send_default_pii`, so `sentry_sdk.init` raised and the
+    # worker ran with no Sentry after the 2026-11-30 image rebuild.
+    "sentry-sdk>=2.0,<3",
     "playwright-recaptcha>=0.5.1",
 ]
 
