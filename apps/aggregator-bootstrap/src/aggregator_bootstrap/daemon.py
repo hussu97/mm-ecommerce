@@ -21,6 +21,8 @@ numbers here.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import random
 from dataclasses import dataclass
@@ -202,6 +204,10 @@ async def _dispatch(job: Job) -> "reauth.ReloginOutcome | None":
         sched = await push.pull_keeta_hours()
         shops = sched.get("shops") or []
         dry = bool(sched.get("dry_run", True))
+        if shops:
+            # Recorded before the write, so a run that fails or times out is not
+            # re-enqueued every poll; the nightly run is the retry.
+            _write_applied_keeta_week(_keeta_week_fingerprint(sched))
         if not shops:
             # Sync gated off, or no mapped shop has an MM schedule: keep-alive
             # only (re-POST the portal's own map), nothing to record.
@@ -268,6 +274,65 @@ async def _command_poll(queue: JobQueue) -> None:
         return
     if waiting and await queue.put(JobKind.KEETA_SHOP_STATUS, "keeta"):
         logger.info("daemon: %s Keeta busy-mode command(s) — enqueued", waiting)
+
+
+def _keeta_week_fingerprint(sched: dict[str, Any]) -> str:
+    """A stable hash of the Keeta week the API wants, per shop, plus `dry_run`."""
+    shops = sorted(
+        (str(s.get("shop_id")), s.get("weekly"))
+        for s in (sched.get("shops") or [])
+        if s.get("shop_id")
+    )
+    body = json.dumps(
+        {"dry_run": bool(sched.get("dry_run", True)), "shops": shops},
+        sort_keys=True,
+    )
+    return hashlib.sha256(body.encode()).hexdigest()
+
+
+def _applied_keeta_week_path() -> Path:
+    """Beside the heartbeat on the worker's volume, so a redeploy remembers it."""
+    return Path(settings.WORKER_HEARTBEAT_PATH).with_name("keeta_hours.applied")
+
+
+def _read_applied_keeta_week() -> str | None:
+    try:
+        return _applied_keeta_week_path().read_text().strip() or None
+    except OSError:
+        return None
+
+
+def _write_applied_keeta_week(fingerprint: str) -> None:
+    path = _applied_keeta_week_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(fingerprint)
+    except OSError:  # pragma: no cover — worst case the next poll re-runs it
+        logger.warning("daemon: could not record the applied Keeta week at %s", path)
+
+
+async def _keeta_hours_poll(queue: JobQueue) -> None:
+    """Re-apply Keeta's hours as soon as the week MM wants for it changes.
+
+    Every other marketplace is pushed from the API each hour, but Keeta's save
+    is in-page, so before this it changed once a night. A holiday added for
+    today, or an hours edit, then waited until 05:00 — and a holiday's weekday
+    stayed shut a morning longer than it should. This reads the week (one cheap
+    GET, no browser) and starts the Chrome write only when it differs from the
+    one last applied: when a holiday is added or removed, when one passes at
+    midnight, or when someone edits the hours.
+    """
+    try:
+        sched = await push.pull_keeta_hours()
+    except Exception:  # noqa: BLE001 — a transient API blip must not kill the loop
+        logger.debug("daemon: Keeta hours poll could not reach the API", exc_info=True)
+        return
+    if not sched.get("shops"):
+        return
+    if _keeta_week_fingerprint(sched) == _read_applied_keeta_week():
+        return
+    if await queue.put(JobKind.KEETA_HOURS, "keeta"):
+        logger.info("daemon: Keeta week changed — hours write enqueued")
 
 
 def _keeta_hours_outcomes(
@@ -504,6 +569,11 @@ async def _run_scheduler(queue: JobQueue) -> None:
     heal_next = now
     command_delta = timedelta(seconds=max(settings.WORKER_COMMAND_POLL_SECONDS, 1))
     command_next = now
+    #: Keeta HOURS change poll — only where the Keeta hours write is enabled.
+    hours_poll_delta = timedelta(
+        seconds=max(settings.WORKER_KEETA_HOURS_POLL_SECONDS, 60)
+    )
+    hours_poll_next = now if settings.WORKER_KEETA_HOURS_ENABLED else None
     #: Keeta MENU cadence — disabled when the interval is <= 0.
     menu_hours = settings.WORKER_KEETA_MENU_INTERVAL_HOURS
     menu_delta = timedelta(hours=menu_hours) if menu_hours > 0 else None
@@ -555,6 +625,9 @@ async def _run_scheduler(queue: JobQueue) -> None:
         if now >= command_next:
             await _command_poll(queue)
             command_next = now + command_delta
+        if hours_poll_next is not None and now >= hours_poll_next:
+            await _keeta_hours_poll(queue)
+            hours_poll_next = now + hours_poll_delta
         # Wake for whichever comes first: the next scheduler tick or the next
         # command poll (which is the shorter of the two by default).
         await asyncio.sleep(

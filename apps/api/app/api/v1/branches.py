@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy import func, select
@@ -516,6 +516,7 @@ async def create_holiday(
     await _log_holiday(
         db, request, admin, branch, holiday, action="CREATE", changes={"added": True}
     )
+    await _push_week_if_affected(db, branch_id, holiday.holiday_date)
     return holiday
 
 
@@ -553,6 +554,9 @@ async def update_holiday(
             "to": {"holiday_date": holiday.holiday_date, "name": holiday.name},
         },
     )
+    await _push_week_if_affected(
+        db, holiday.branch_id, before["holiday_date"], holiday.holiday_date
+    )
     return holiday
 
 
@@ -583,8 +587,37 @@ async def delete_holiday(
         action="DELETE",
         changes={"removed": holiday.holiday_date},
     )
+    day = holiday.holiday_date
     await db.delete(holiday)
     await db.flush()
+    await _push_week_if_affected(db, branch.id, day)
+
+
+async def _push_week_if_affected(
+    db: AsyncSession, branch_id: uuid.UUID, *days: str
+) -> None:
+    """
+    Push this branch's week to the marketplaces now when a holiday edit moved it.
+
+    The marketplaces hold a recurring week, and a holiday closes its weekday
+    only while it is inside the next seven days (`portal_week`). An edit inside
+    that window changes what they should show today, so it is pushed here, the
+    same as the console's "Sync now", instead of waiting up to an hour for the
+    mirror. A holiday further out changes nothing yet and costs nothing. Keeta
+    follows within minutes: its worker re-applies the week when it changes.
+    """
+    today = branch_holiday_service.shop_today()
+    first, last = today.isoformat(), (today + timedelta(days=6)).isoformat()
+    if not any(first <= day <= last for day in days):
+        return
+    branch = (
+        await db.execute(
+            select(Branch)
+            .where(Branch.id == branch_id)
+            .options(selectinload(Branch.aggregator_maps))
+        )
+    ).scalar_one()
+    await branch_hours_sync.sync_branch(db, branch)
 
 
 async def _holiday_on(

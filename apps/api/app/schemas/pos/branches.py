@@ -182,6 +182,14 @@ class BranchResponse(ORMModel):
     updated_at: datetime
 
 
+def _blank_to_none(value: str | None) -> str | None:
+    """A whitespace-only holiday name is no name."""
+    if value is None:
+        return None
+    value = value.strip()
+    return value or None
+
+
 class BranchHolidayBase(BaseModel):
     """
     A whole day the branch does not trade.
@@ -196,8 +204,11 @@ class BranchHolidayBase(BaseModel):
     """
 
     holiday_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
-    name: str = Field(min_length=1, max_length=120)
+    #: Optional label ("Eid al-Fitr"). The date alone closes the branch.
+    name: str | None = Field(None, max_length=120)
     note: str | None = Field(None, max_length=2000)
+
+    _clean_name = field_validator("name")(_blank_to_none)
 
 
 class BranchHolidayCreate(BranchHolidayBase):
@@ -206,15 +217,17 @@ class BranchHolidayCreate(BranchHolidayBase):
 
 class BranchHolidayUpdate(BaseModel):
     holiday_date: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
-    name: str | None = Field(None, min_length=1, max_length=120)
+    name: str | None = Field(None, max_length=120)
     note: str | None = Field(None, max_length=2000)
+
+    _clean_name = field_validator("name")(_blank_to_none)
 
 
 class BranchHolidayResponse(ORMModel):
     id: UUID
     branch_id: UUID
     holiday_date: str
-    name: str
+    name: str | None
     note: str | None
     created_at: datetime
     updated_at: datetime

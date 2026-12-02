@@ -174,6 +174,11 @@ class Settings(BaseSettings):
     #: writes (`CATALOG_SYNC_ENABLED`) are off, and the worker does not read that
     #: API flag. Turning catalog writes on must also set this true.
     WORKER_KEETA_HOURS_ENABLED: bool = False
+    #: How often (seconds) to check whether the week MM wants on Keeta has
+    #: changed — a holiday added, removed or just passed, or an hours edit — and
+    #: re-run the hours write if so. A cheap GET; Chrome starts only on a change.
+    #: Ignored unless `WORKER_KEETA_HOURS_ENABLED` is true.
+    WORKER_KEETA_HOURS_POLL_SECONDS: int = 300
     #: How many months back the nightly Keeta finance pull lists — the LIST calls are
     #: newest-first, so this bounds how far back settled files are re-fetched (the
     #: pull used to re-download every historical file every run). 2 covers a

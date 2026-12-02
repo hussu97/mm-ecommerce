@@ -103,7 +103,7 @@ from app.schemas.aggregator import (
     WorkerCommandResultOut,
     WorkerCommandsWaitingOut,
 )
-from app.services import branch_hours_service
+from app.services import branch_holiday_service, branch_hours_service
 from app.services.aggregators import (
     account_store,
     crypto,
@@ -1328,6 +1328,8 @@ async def worker_keeta_hours(
         sched = await branch_hours_service.schedule(db, row.branch_id)
         if sched is None:
             continue
+        # Holidays in the coming week shut their weekday, as on every channel.
+        sched = await branch_holiday_service.portal_week(db, row.branch_id, sched)
         shops.append(
             KeetaHoursShop(
                 shop_id=str(row.external_outlet_id),

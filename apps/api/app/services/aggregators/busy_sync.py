@@ -42,7 +42,7 @@ from app.models.aggregator import AggregatorBranchMap, BranchHoursSyncRun
 from app.models.base import utcnow
 from app.models.branch import Branch
 from app.models.busy_mode import BranchChannelBusyState
-from app.services import branch_hours_service
+from app.services import branch_holiday_service, branch_hours_service
 from app.services.aggregators import hours_writers, session_store, worker_commands
 from app.services.providers.aggregator_base import AggregatorAuthError
 
@@ -316,6 +316,9 @@ async def _write(db: AsyncSession, branch: Branch, seen: _Seen) -> str | None:
         )
         return str(plan.get("endpoint"))
     assert sched is not None
+    # Reopen to the week the hourly mirror would push — holidays still shut —
+    # or leaving busy mode on a holiday would open the outlet for the day.
+    sched = await branch_holiday_service.portal_week(db, branch.id, sched)
     plan = await hours_writers.push_weekly_hours(
         db, channel=channel, branch=branch, weekly=sched, dry_run=dry
     )

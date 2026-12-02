@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.services import branch_hours_service, branch_hours_sync
+from app.services import branch_holiday_service, branch_hours_service, branch_hours_sync
 from app.services.aggregators import hours_writers
 from app.services.providers.aggregator_base import (
     AggregatorAuthError,
@@ -37,7 +37,11 @@ def _stub_schedule(monkeypatch, sched):
     async def fake(db, branch_id):
         return sched
 
+    async def no_holidays(db, branch_id, *, today=None):
+        return frozenset()
+
     monkeypatch.setattr(branch_hours_service, "schedule", fake)
+    monkeypatch.setattr(branch_holiday_service, "closed_dates_for", no_holidays)
 
 
 @pytest.mark.asyncio

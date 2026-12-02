@@ -583,3 +583,97 @@ def test_keeta_shop_status_bodies_are_the_portals_own():
     assert keeta_status_matches({"deliveryRestStatus": 1, "businessStatus": 2}, "open")
     assert not keeta_status_matches({"deliveryRestStatus": 1}, "closed")
     assert not keeta_status_matches(None, "open")
+
+
+# ── Keeta hours follow the week MM wants ─────────────────────────────────────
+
+
+def _week(wed_open: bool = True) -> dict:
+    closed = [{"startTime": 0, "endTime": 0, "option": 1}]
+    open_ = [{"startTime": 28800, "endTime": 84600, "option": 1}]
+    return {
+        "dry_run": False,
+        "shops": [
+            {
+                "shop_id": "1644174206",
+                "branch_id": "b1",
+                "weekly": {"tue": open_, "wed": open_ if wed_open else closed},
+            }
+        ],
+    }
+
+
+async def test_keeta_hours_poll_enqueues_when_the_week_changes(monkeypatch, tmp_path):
+    """A holiday added for today changes the week → the write runs now, once."""
+    monkeypatch.setattr(daemon.settings, "WORKER_HEARTBEAT_PATH", str(tmp_path / "hb"))
+    week = {"now": _week(wed_open=True)}
+
+    async def _pull():
+        return week["now"]
+
+    monkeypatch.setattr(push, "pull_keeta_hours", _pull)
+    daemon._write_applied_keeta_week(daemon._keeta_week_fingerprint(week["now"]))
+
+    q = JobQueue()
+    await daemon._keeta_hours_poll(q)
+    assert q.pending() == set()  # unchanged: no Chrome
+
+    week["now"] = _week(wed_open=False)  # the holiday
+    await daemon._keeta_hours_poll(q)
+    assert q.pending() == {(JobKind.KEETA_HOURS, "keeta")}
+
+
+async def test_keeta_hours_poll_runs_once_when_nothing_was_ever_applied(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(daemon.settings, "WORKER_HEARTBEAT_PATH", str(tmp_path / "hb"))
+
+    async def _pull():
+        return _week()
+
+    monkeypatch.setattr(push, "pull_keeta_hours", _pull)
+    q = JobQueue()
+    await daemon._keeta_hours_poll(q)
+    assert q.pending() == {(JobKind.KEETA_HOURS, "keeta")}
+
+
+async def test_keeta_hours_poll_ignores_gated_off_and_api_blips(monkeypatch, tmp_path):
+    monkeypatch.setattr(daemon.settings, "WORKER_HEARTBEAT_PATH", str(tmp_path / "hb"))
+    q = JobQueue()
+
+    async def _empty():
+        return {"dry_run": True, "shops": []}
+
+    monkeypatch.setattr(push, "pull_keeta_hours", _empty)
+    await daemon._keeta_hours_poll(q)
+
+    async def _boom():
+        raise RuntimeError("api down")
+
+    monkeypatch.setattr(push, "pull_keeta_hours", _boom)
+    await daemon._keeta_hours_poll(q)  # does not raise
+    assert q.pending() == set()
+
+
+async def test_keeta_hours_job_records_the_week_it_applied(monkeypatch, tmp_path):
+    """Recorded at the start of the write, so the next poll is a no-op."""
+    monkeypatch.setattr(daemon.settings, "WORKER_HEARTBEAT_PATH", str(tmp_path / "hb"))
+
+    async def _pull():
+        return _week(wed_open=False)
+
+    async def _write(**kwargs):
+        return {"results": []}
+
+    async def _report(outcomes):
+        return None
+
+    monkeypatch.setattr(push, "pull_keeta_hours", _pull)
+    monkeypatch.setattr(push, "push_keeta_hours_result", _report)
+    monkeypatch.setattr(warm, "write_keeta_hours_in_page", _write)
+
+    await daemon._dispatch(Job(kind=JobKind.KEETA_HOURS, seq=0, channel="keeta"))
+
+    q = JobQueue()
+    await daemon._keeta_hours_poll(q)
+    assert q.pending() == set()

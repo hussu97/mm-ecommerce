@@ -17,6 +17,12 @@ import { useConfirm } from '@/components/ui/feedback';
  * hours, which are a field on the branch itself. Two ways to say "shut at 3pm"
  * would be two answers free to disagree.
  *
+ * The name is optional — picking the date is enough to close the branch.
+ *
+ * Closing a day also closes the branch on the delivery apps (Talabat, noon,
+ * Deliveroo, Keeta) for that date: their weekly hours are pushed with that
+ * weekday shut while the date is within the coming week, and restored after.
+ *
  * This is wired into the delivery estimate rather than being a note to staff.
  * Adding a date moves what every customer in this branch's zones is quoted,
  * from the next request onward: a batch run does not leave on a closed day, a
@@ -118,11 +124,11 @@ export function BranchHolidays() {
       <header className="px-4 py-3 border-b border-gray-100">
         <h2 className="text-sm font-body text-gray-800">Holidays</h2>
         <p className="text-[11px] font-body text-gray-400 mt-1">
-          Whole days this branch does not trade. Weekends are ordinary working
-          days — only the dates listed here close the shop. The delivery
-          estimate reads them, so a closure pushes what customers in this
-          branch&apos;s zones are quoted; orders already placed keep the time
-          they were given.
+          Whole days this branch does not trade. Picking the date is enough —
+          the name is optional. A closure shuts the branch on the website and
+          on the delivery apps (Talabat, noon, Deliveroo, Keeta) for that day,
+          and pushes what customers in this branch&apos;s zones are quoted;
+          orders already placed keep the time they were given.
         </p>
       </header>
 
@@ -168,7 +174,7 @@ export function BranchHolidays() {
           <tbody className="divide-y divide-gray-100">
             {holidays.map(holiday => (
               <HolidayRow
-                key={`${holiday.id}:${holiday.holiday_date}:${holiday.name}`}
+                key={`${holiday.id}:${holiday.holiday_date}:${holiday.name ?? ''}`}
                 holiday={holiday}
                 busy={busy}
                 onSave={data => run(() => branchesApi.updateHoliday(holiday.id, data))}
@@ -176,8 +182,9 @@ export function BranchHolidays() {
                   if (await confirm({
                     title: 'Reopen this day',
                     message:
-                      `Remove "${holiday.name}" on ${longDate(holiday.holiday_date)}? ` +
-                      'Delivery estimates will treat it as a normal trading day again.',
+                      `Remove ${holiday.name ? `"${holiday.name}" on ` : 'the closure on '}` +
+                      `${longDate(holiday.holiday_date)}? ` +
+                      'The website and delivery apps will treat it as a normal trading day again.',
                     confirmLabel: 'Remove',
                     danger: true,
                   })) void run(() => branchesApi.removeHoliday(holiday.id));
@@ -256,7 +263,7 @@ function HolidayRow({
           {longDate(holiday.holiday_date)}
           {past && <span className="text-gray-400"> · past</span>}
         </td>
-        <td className="px-3 py-2.5 text-xs font-body text-gray-800">{holiday.name}</td>
+        <td className="px-3 py-2.5 text-xs font-body text-gray-800">{holiday.name || '—'}</td>
         <td className="px-3 py-2.5 text-xs font-body text-gray-400">{holiday.note || '—'}</td>
         <td className="px-3 py-2.5 text-right whitespace-nowrap">
           <button
@@ -292,8 +299,8 @@ function HolidayRow({
       </td>
       <td className="px-3 py-2.5">
         <input
-          value={form.name}
-          placeholder="Eid al-Fitr"
+          value={form.name ?? ''}
+          placeholder="Optional, e.g. Eid al-Fitr"
           onChange={e => setForm({ ...form, name: e.target.value })}
           className={cell}
         />
@@ -308,10 +315,9 @@ function HolidayRow({
       </td>
       <td className="px-3 py-2.5 text-right whitespace-nowrap">
         <button
-          onClick={() => onSave({ ...form, note: form.note || null })}
-          // A closure with no name is a date nobody can account for later,
-          // which is the question this table exists to answer.
-          disabled={busy || !form.name.trim() || !form.holiday_date}
+          onClick={() => onSave({ ...form, name: form.name?.trim() || null, note: form.note || null })}
+          // The date is all a closure needs; the name is an optional label.
+          disabled={busy || !form.holiday_date}
           className="text-[11px] font-body text-primary hover:underline mr-3 disabled:text-gray-300 disabled:no-underline"
         >
           Save

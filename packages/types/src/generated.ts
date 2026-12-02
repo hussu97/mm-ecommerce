@@ -11900,7 +11900,7 @@ export interface components {
             /** Holiday Date */
             holiday_date: string;
             /** Name */
-            name: string;
+            name?: string | null;
             /** Note */
             note?: string | null;
         };
@@ -11924,7 +11924,7 @@ export interface components {
              */
             id: string;
             /** Name */
-            name: string;
+            name: string | null;
             /** Note */
             note: string | null;
             /**

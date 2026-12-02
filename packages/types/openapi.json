@@ -4006,10 +4006,16 @@
             "type": "string"
           },
           "name": {
-            "maxLength": 120,
-            "minLength": 1,
-            "title": "Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
           },
           "note": {
             "anyOf": [
@@ -4025,8 +4031,7 @@
           }
         },
         "required": [
-          "holiday_date",
-          "name"
+          "holiday_date"
         ],
         "title": "BranchHolidayCreate",
         "type": "object"
@@ -4053,8 +4058,15 @@
             "type": "string"
           },
           "name": {
-            "title": "Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
           },
           "note": {
             "anyOf": [
@@ -4103,7 +4115,6 @@
             "anyOf": [
               {
                 "maxLength": 120,
-                "minLength": 1,
                 "type": "string"
               },
               {

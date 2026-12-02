@@ -35,7 +35,7 @@ from app.core.database import SchedulerSessionFactory
 from app.models.aggregator import BranchHoursSyncRun, FoodicsBranchMap
 from app.models.base import utcnow
 from app.models.branch import Branch
-from app.services import branch_hours_service
+from app.services import branch_holiday_service, branch_hours_service
 from app.services.aggregators import hours_writers, session_store
 from app.services.providers.aggregator_base import (
     AggregatorAuthError,
@@ -331,12 +331,14 @@ async def sync_branch(
     if sched is None:
         return {"branch": branch.name, "status": "no-schedule"}
 
-    open_today = branch_hours_service.window_for(sched, day)
+    # What the marketplaces are sent: the week with this week's holidays shut.
+    week = await branch_holiday_service.portal_week(db, branch.id, sched, today=day)
+    open_today = branch_hours_service.window_for(week, day)
     # Today's window when open, else the next open day's — what Foodics's single
     # daily window is set to (the aggregators get the whole week regardless).
     display = branch_hours_service.effective_window(sched, day)
 
-    await _push_to_channels(db, branch, sched, display=display)
+    await _push_to_channels(db, branch, week, display=display)
     return {
         "branch": branch.name,
         "status": "closed-today" if open_today is None else "open",
@@ -395,6 +397,9 @@ async def _sync_branch_isolated(branch_id) -> str:
             return "no-schedule"
         channels = [c for c in branch.aggregators if c != "keeta"]
         display = branch_hours_service.effective_window(sched, _today())
+        # The marketplaces get the week with this week's holidays shut; the
+        # hourly tick is also what puts a holiday's weekday back once it passes.
+        sched = await branch_holiday_service.portal_week(db, branch.id, sched)
 
     for channel in channels:
         async with SchedulerSessionFactory() as db:

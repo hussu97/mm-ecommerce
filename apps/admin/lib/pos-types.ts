@@ -86,7 +86,8 @@ export interface BranchHoliday {
   branch_id: string;
   /** `YYYY-MM-DD`, on the shop's own calendar. */
   holiday_date: string;
-  name: string;
+  /** Optional label; the date alone closes the branch. */
+  name: string | null;
   note: string | null;
   created_at: string;
   updated_at: string;

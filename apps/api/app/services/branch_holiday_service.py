@@ -27,7 +27,14 @@ from app.core import trading_hours
 from app.models.branch import BranchHoliday
 from app.services import branch_hours_service
 
-__all__ = ["HORIZON_DAYS", "closed_dates_for", "listing", "shop_today"]
+__all__ = [
+    "HORIZON_DAYS",
+    "closed_dates_for",
+    "listing",
+    "portal_week",
+    "shop_today",
+    "week_without_closures",
+]
 
 #: How far ahead a promise can possibly reach. A next-day courier with a
 #: multi-day SLA, dispatched from a branch that is shut either side of the run,
@@ -83,6 +90,49 @@ async def closed_dates_for(
                 closed.add(day.isoformat())
             day += timedelta(days=1)
     return frozenset(closed)
+
+
+def week_without_closures(
+    sched: dict[int, tuple[str, str]],
+    closed_dates: frozenset[str],
+    *,
+    today: date,
+) -> dict[int, tuple[str, str]]:
+    """
+    `sched` with every weekday dropped whose date in the next seven days is shut.
+
+    This is how a holiday reaches the marketplaces. A portal (Talabat, noon,
+    Deliveroo, Keeta) holds one recurring week and has no idea of a date, but
+    the seven days from today each own exactly one weekday of it. So closing the
+    weekday a holiday falls on, for as long as the holiday is inside that window,
+    closes that date and no other. Once the date has passed, its weekday maps to
+    next week's date again and the next push puts its hours back. It is the same
+    edit as closing the weekday by hand, made and undone for you.
+    """
+    shut = {
+        branch_hours_service.model_weekday(today + timedelta(days=offset))
+        for offset in range(7)
+        if (today + timedelta(days=offset)).isoformat() in closed_dates
+    }
+    return {day: window for day, window in sched.items() if day not in shut}
+
+
+async def portal_week(
+    db: AsyncSession,
+    branch_id: uuid.UUID,
+    sched: dict[int, tuple[str, str]],
+    *,
+    today: date | None = None,
+) -> dict[int, tuple[str, str]]:
+    """The weekly schedule a marketplace should show now: holidays closed.
+
+    Every push of a branch's week to an aggregator goes through here (the
+    hourly mirror, busy mode's reopen, the Keeta worker's schedule), so a
+    holiday closes the branch on every channel and nothing re-opens it early.
+    """
+    day = today or shop_today()
+    closed = await closed_dates_for(db, branch_id, today=day)
+    return week_without_closures(sched, closed, today=day)
 
 
 async def listing(

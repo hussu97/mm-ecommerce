@@ -16,7 +16,7 @@ things therefore have to hold at the door rather than downstream:
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -77,6 +77,21 @@ def quiet_audit(monkeypatch):
     from app.services import audit_service
 
     monkeypatch.setattr(audit_service, "log_action", AsyncMock(return_value=None))
+
+
+@pytest.fixture(autouse=True)
+def pushed(monkeypatch):
+    """
+    Stands in for the marketplace push, with the shop's today pinned to
+    2026-12-02 so "this week" means 2026-12-02..2026-12-08 whatever day the
+    suite runs on. Returns the mock so a test can ask whether it fired.
+    """
+    from app.services import branch_holiday_service, branch_hours_sync
+
+    monkeypatch.setattr(branch_holiday_service, "shop_today", lambda: date(2026, 12, 2))
+    push = AsyncMock(return_value={"status": "open"})
+    monkeypatch.setattr(branch_hours_sync, "sync_branch", push)
+    return push
 
 
 def _rows(mock_db, rows=(), *, one=None, found=()):
@@ -148,19 +163,22 @@ class TestClosingADay:
 
         assert response.status_code == 422
 
-    async def test_a_closure_needs_a_name(self, admin_client, mock_db, quiet_audit):
-        """
-        Somebody will one day ask why a week of orders quoted three days out.
-        A dated row with no occasion on it cannot answer that.
-        """
+    @pytest.mark.parametrize("payload", [{}, {"name": ""}, {"name": "   "}])
+    async def test_the_date_alone_closes_a_day(
+        self, admin_client, mock_db, quiet_audit, payload
+    ):
+        """The name is an optional label; a blank one is stored as no name."""
         _rows(mock_db, one=None, found=[_branch()])
+        mock_db.refresh = AsyncMock(return_value=None)
 
         response = await admin_client.post(
             f"/api/v1/branches/{BRANCH_ID}/holidays",
-            json={"holiday_date": "2026-12-02", "name": ""},
+            json={"holiday_date": "2026-12-02", **payload},
         )
 
-        assert response.status_code == 422
+        assert response.status_code == 201
+        assert mock_db.add.call_args[0][0].name is None
+        assert response.json()["name"] is None
 
     async def test_the_same_day_twice_is_a_conflict(
         self, admin_client, mock_db, quiet_audit
@@ -218,3 +236,50 @@ class TestReopening:
 
         assert response.status_code == 204
         mock_db.delete.assert_awaited_once_with(holiday)
+
+
+class TestTheMarketplacesFollow:
+    """
+    A closure inside the coming week changes the week the delivery apps should
+    show, so it is pushed when it is saved. One further out changes nothing yet.
+    """
+
+    async def test_a_closure_this_week_is_pushed_at_once(
+        self, admin_client, mock_db, quiet_audit, pushed
+    ):
+        _rows(mock_db, one=None, found=[_branch()])
+        mock_db.refresh = AsyncMock(return_value=None)
+
+        response = await admin_client.post(
+            f"/api/v1/branches/{BRANCH_ID}/holidays",
+            json={"holiday_date": "2026-12-08"},
+        )
+
+        assert response.status_code == 201
+        pushed.assert_awaited_once()
+
+    async def test_a_closure_next_month_waits_for_its_week(
+        self, admin_client, mock_db, quiet_audit, pushed
+    ):
+        _rows(mock_db, one=None, found=[_branch()])
+        mock_db.refresh = AsyncMock(return_value=None)
+
+        response = await admin_client.post(
+            f"/api/v1/branches/{BRANCH_ID}/holidays",
+            json={"holiday_date": "2027-01-09"},
+        )
+
+        assert response.status_code == 201
+        pushed.assert_not_awaited()
+
+    async def test_reopening_a_day_this_week_is_pushed_at_once(
+        self, admin_client, mock_db, quiet_audit, pushed
+    ):
+        holiday = _holiday("2026-12-02")
+        _rows(mock_db, found=[holiday, _branch()])
+        mock_db.delete = AsyncMock(return_value=None)
+
+        response = await admin_client.delete(f"/api/v1/branches/holidays/{holiday.id}")
+
+        assert response.status_code == 204
+        pushed.assert_awaited_once()

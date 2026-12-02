@@ -456,10 +456,10 @@ class BranchHoliday(Base, UUIDMixin, TimestampMixin):
         index=True,
     )
     holiday_date: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
-    #: What the shop calls it — "Eid al-Fitr", "Annual maintenance". Shown in
-    #: the admin and written into the promise's `reason`, so "why is this
-    #: quoting Thursday" has an answer without opening the table.
-    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    #: What the shop calls it — "Eid al-Fitr", "Annual maintenance". Optional
+    #: (migration 334): the date alone closes the branch; the name is a label
+    #: for the admin list and the audit trail.
+    name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     #: Anything the shop wants to remember about it. Never shown to a customer.
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
 
