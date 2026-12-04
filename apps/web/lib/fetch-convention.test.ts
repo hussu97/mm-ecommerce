@@ -30,6 +30,7 @@ const SANCTIONED = new Set([
   join('lib', 'fetch-json.ts'),   // the shared RSC fetch, re-exported by api-server
   join('proxy.ts'),               // edge middleware: api-server carries `server-only`
   join('app', 'vague', 'api', 'send', 'route.ts'), // posts to Umami, not to us
+  join('lib', 'server-pageview.ts'), // posts to Umami, not to us
 ]);
 
 /**

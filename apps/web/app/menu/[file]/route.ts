@@ -12,13 +12,16 @@
  * anything that looks like a file), so it is served as-is, not redirected
  * under `/en`.
  */
+import { after } from 'next/server';
+
 import { menusApi } from '@/lib/api-server';
+import { recordServerPageview } from '@/lib/server-pageview';
 
 /** `<branch>.pdf` or `<branch>.ar.pdf`; the branch slug is `menu_pdf_filename`'s. */
 const FILE = /^([a-z0-9]+(?:-[a-z0-9]+)*)(?:\.(ar))?\.pdf$/;
 
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ file: string }> },
 ): Promise<Response> {
   const match = FILE.exec((await params).file);
@@ -29,13 +32,17 @@ export async function GET(
   const pdf = await menusApi.pdf(filename);
   if (!pdf) return new Response('Menu not found', { status: 404 });
 
+  // A PDF loads no tracker, so the scan (and the `utm_*` on the printed code)
+  // is recorded here, after the response has gone.
+  after(() => recordServerPageview(request, `Menu PDF: ${filename}`));
+
   return new Response(pdf, {
     headers: {
       'Content-Type': 'application/pdf',
       'Content-Disposition': `inline; filename="${filename}"`,
-      // Matches the publisher's 5-minute tick, so a menu edit reaches a phone
-      // within minutes while the CDN absorbs a crowd scanning the window.
-      'Cache-Control': 'public, max-age=300, s-maxage=300',
+      // Browser-only caching: a CDN hit would never reach this handler, and
+      // every scan has to, to be counted. Five minutes matches the publisher.
+      'Cache-Control': 'private, max-age=300',
     },
   });
 }
