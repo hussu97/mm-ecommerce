@@ -84,6 +84,18 @@ def object_metadata(*, bucket: str, key: str) -> dict[str, str] | None:
     return dict(blob.metadata or {})
 
 
+def download_object(*, bucket: str, key: str) -> bytes | None:
+    """The bytes of `gs://{bucket}/{key}`, or None when it does not exist.
+
+    Read with the server's own credentials, so a caller serving an object
+    through our domain keeps working once the bucket stops being public-read.
+    Raises on a storage failure, so an outage is not mistaken for a 404."""
+    blob = _get_client().bucket(bucket).get_blob(key)
+    if blob is None:
+        return None
+    return blob.download_as_bytes()
+
+
 def object_exists(*, bucket: str, key: str) -> bool:
     """Whether `gs://{bucket}/{key}` exists. Raises on a storage failure, so a
     caller cannot mistake an outage for "the customer sent a key we never

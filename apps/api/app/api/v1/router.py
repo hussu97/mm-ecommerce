@@ -70,6 +70,7 @@ from .marketing import (
     promotions_router,
 )
 from .menu_groups import router as menu_groups_router
+from .menus import router as menus_router
 from .modifiers import router as modifiers_router
 from .operations import (
     dashboard_router,
@@ -117,6 +118,7 @@ api_router.include_router(
 )
 api_router.include_router(categories_router, prefix="/categories", tags=["Categories"])
 api_router.include_router(redirects_router, prefix="/redirects", tags=["Redirects"])
+api_router.include_router(menus_router, prefix="/menus", tags=["Menus"])
 api_router.include_router(products_router, prefix="/products", tags=["Products"])
 api_router.include_router(grubops_router, prefix="/grubops", tags=["GrubOps"])
 api_router.include_router(

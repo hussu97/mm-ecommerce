@@ -84,6 +84,7 @@ PUBLIC: set[tuple[str, str]] = {
     ("GET", "/cart-addons"),
     ("GET", "/pickup-points"),
     ("GET", "/apple-pay/eligibility"),
+    ("GET", "/{filename}"),  # menus: live branch menu PDF behind the printed QR
     ("POST", "/enquiry"),  # custom-order enquiry from the "We cater to" section
     ("POST", "/enquiry/image"),  # inspiration photo for a custom-order enquiry
     # ── Public delivery quoting ──────────────────────────────────────────────

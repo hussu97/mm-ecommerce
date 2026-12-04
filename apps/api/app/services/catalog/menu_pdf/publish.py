@@ -5,6 +5,12 @@ A printed QR on a shop window points at a fixed object —
 keep answering with the menu the register is selling *now*, not the one somebody
 remembered to upload. This loop is that guarantee.
 
+New QR codes carry ``meltingmomentscakes.com/menu/<branch>.pdf`` instead of the
+bucket URL: the storefront asks ``GET /api/v1/menus/{filename}`` (``api/v1/menus``),
+which reads this object with the server's credentials, so the bucket's own
+access can change without reprinting anything. Stickers printed before
+2026-12-04 still carry the ``storage.googleapis.com`` URL of these objects.
+
 It builds exactly the document the admin's ``GET /menu-groups/{id}/pdf`` builds —
 ``build_menu_document`` → ``prepare_menu_assets`` → ``render_menu_pdf``, nothing of
 its own — for every active branch root, in English and Arabic, and uploads one
@@ -57,7 +63,8 @@ _TICK_SECONDS = 300
 _TICK_BUDGET_SECONDS = 600
 
 LANGS = ("en", "ar")
-_PREFIX = "menus/"
+#: Where every branch menu lives in the bucket; `api/v1/menus` serves from here.
+PREFIX = "menus/"
 _FINGERPRINT_KEY = "menu-fingerprint"
 #: Short, so a phone that opened yesterday's menu sees today's within minutes.
 _CACHE_CONTROL = "public, max-age=300"
@@ -66,7 +73,7 @@ _CACHE_CONTROL = "public, max-age=300"
 def object_key(branch_name: str, lang: str) -> str:
     """Where a branch's menu lives — the address a printed QR points at, so it
     must never change shape."""
-    return f"{_PREFIX}{menu_pdf_filename(branch_name, lang)}"
+    return f"{PREFIX}{menu_pdf_filename(branch_name, lang)}"
 
 
 @lru_cache(maxsize=1)

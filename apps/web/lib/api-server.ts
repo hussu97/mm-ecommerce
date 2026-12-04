@@ -98,3 +98,27 @@ export const branchesApi = {
       .then(res => (res.ok ? res.json() : []))
       .catch(() => []),
 };
+
+export const menusApi = {
+  /**
+   * One branch's live menu PDF (`<branch>-menu-<lang>.pdf`), or `null` when the
+   * API has none by that name.
+   *
+   * Read through the API rather than linked from the bucket: printed QR codes
+   * carry `meltingmomentscakes.com/menu/<branch>.pdf`, and the API reads the
+   * object with its own credentials, so the bucket can stop being public
+   * without a single printed code going dead.
+   *
+   * `no-store`: the menus are ~1 MB, past the data cache's per-entry limit,
+   * and the route that serves them sets a CDN `s-maxage` instead.
+   */
+  pdf: async (filename: string): Promise<ArrayBuffer | null> => {
+    const res = await fetch(`${RSC_API_BASE}/menus/${encodeURIComponent(filename)}`, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(15000),
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`Menu fetch failed: ${res.status}`);
+    return res.arrayBuffer();
+  },
+};
