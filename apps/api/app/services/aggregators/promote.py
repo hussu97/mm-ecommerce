@@ -143,6 +143,10 @@ _CANCEL_EXTRA_FROM = (
 #: over, and the money went back at the marketplace.
 _FULL_REFUND_EXTRA_FROM = (*_CANCEL_EXTRA_FROM, OrderStatusEnum.DELIVERED)
 
+#: `actor_label` on the delivered event `autodeliver_stale_out_for_delivery`
+#: books. It marks a `delivered` MM inferred, not one the channel reported.
+_AUTODELIVER_ACTOR = "auto-deliver"
+
 #: Shown on the order when a marketplace refunds it after delivery. Talabat's
 #: export carries no cancellation reason of its own.
 _REFUNDED_AFTER_DELIVERY = "Refunded after delivery"
@@ -365,6 +369,37 @@ def _refunded_after_delivery(agg: AggregatorOrder) -> str | None:
     if 0 < refunded < gross:
         return "partial"
     return "full"
+
+
+async def _delivered_by_safety_net(
+    db: AsyncSession, order: Order, agg: AggregatorOrder
+) -> bool:
+    """Whether the order's `delivered` is only the auto-deliver backstop's guess.
+
+    `autodeliver_stale_out_for_delivery` books an order left `out_for_delivery`
+    for 8h delivered, on the theory that the channel simply never carried it.
+    When the channel later reports it cancelled, and never reported a delivery
+    of its own (`delivered_at` unset), the guess was wrong: the order did not
+    reach the customer. `_FULL_REFUND_EXTRA_FROM` keeps `delivered` sticky
+    against late cancellations because it is normally evidence; this one is
+    not: Talabat orders cancelled before pickup (AGG-20261114-063, "Courier
+    unreachable") stayed `delivered` at their full gross, counted as sales the
+    marketplace never paid for.
+    """
+    if order.status != OrderStatusEnum.DELIVERED or agg.delivered_at is not None:
+        return False
+    if getattr(order, "id", None) is None:
+        return False
+    label = await db.scalar(
+        select(OrderStatusEvent.actor_label)
+        .where(
+            OrderStatusEvent.order_id == order.id,
+            OrderStatusEvent.status == OrderStatusEnum.DELIVERED.value,
+        )
+        .order_by(OrderStatusEvent.at.desc())
+        .limit(1)
+    )
+    return label == _AUTODELIVER_ACTOR
 
 
 def _cancellation_net(
@@ -1284,17 +1319,19 @@ async def _drive_status(db: AsyncSession, order: Order, agg: AggregatorOrder) ->
                 # the same rungs an order seen before its refund has already
                 # taken, so both arrive at "delivered, then cancelled".
                 await _climb_ladder(db, order, agg, OrderStatusEnum.DELIVERED)
+            inferred = await _delivered_by_safety_net(db, order, agg)
             with acting_as(StatusSourceEnum.AGGREGATOR, at=_rung_at(agg, target)):
                 await order_lifecycle.transition(
                     db,
                     order,
                     target,
-                    # A full refund after delivery, or a cancellation the
-                    # marketplace paid for after handover, may leave `delivered`
-                    # (a relabel only — see `_FULL_REFUND_EXTRA_FROM`).
+                    # A full refund after delivery, a cancellation the
+                    # marketplace paid for after handover, or a `delivered` only
+                    # our own safety net asserted may leave `delivered` (a
+                    # relabel only — see `_FULL_REFUND_EXTRA_FROM`).
                     extra_from=(
                         _FULL_REFUND_EXTRA_FROM
-                        if refund == "full" or provider_paid
+                        if refund == "full" or provider_paid or inferred
                         else _CANCEL_EXTRA_FROM
                     ),
                     on_invalid="skip",
@@ -2026,7 +2063,7 @@ async def autodeliver_stale_out_for_delivery(
             async with db.begin_nested():
                 with acting_as(
                     StatusSourceEnum.AGGREGATOR,
-                    actor_label="auto-deliver",
+                    actor_label=_AUTODELIVER_ACTOR,
                     note=(
                         f"safety net: stranded in out_for_delivery > {older_than_hours}h "
                         "with no delivered signal from the channel scrape"

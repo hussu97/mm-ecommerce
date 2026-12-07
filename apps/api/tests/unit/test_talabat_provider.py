@@ -2263,6 +2263,95 @@ def test_net_payable_on_a_cash_order_is_what_the_shop_earned():
     assert order.net_payable == Decimal("86.18")
 
 
+def _rider_no_pay_row(**over):
+    """Prod's 4720839603: cancelled by the rider ("Courier unreachable") before
+    pickup, "Is Payable: no", earnings 0.00, payout = vendor refunds = 24.00 (30%
+    of 80). Talabat's invoice for that period paid it."""
+    row = _dispute_row(
+        **{
+            "Order ID": "4720839603",
+            "Subtotal": "80.00",
+            "Delivered at": "",
+            "Payment type": "Online",
+            "Commission": "0.00",
+            "Is Payable": "no",
+            "Cancellation owner": "Rider",
+            "Vendor refunds": "24.00",
+            "Payout amount": "24.00",
+            "Estimated earnings": "0.00",
+        }
+    )
+    row.update(over)
+    return row
+
+
+def test_a_rider_cancellation_marked_not_payable_books_the_compensation():
+    order = TalabatClient()._orders_from_csv(_csv_from_rows([_rider_no_pay_row()]))[0]
+    assert order.net_payable == Decimal("24.00")
+    assert order.refund_amount is None
+
+
+def test_a_vendor_cancellation_keeps_its_signed_clawback_over_the_floored_payout():
+    order = TalabatClient()._orders_from_csv(
+        _csv_from_rows(
+            [
+                _rider_no_pay_row(
+                    **{
+                        "Cancellation owner": "Vendor",
+                        "Is Payable": "yes",
+                        "Vendor refunds": "0.00",
+                        "Payout amount": "0.00",
+                        "Estimated earnings": "-24.00",
+                    }
+                )
+            ]
+        )
+    )[0]
+    assert order.net_payable == Decimal("-24.00")
+
+
+def test_a_delivered_order_never_takes_the_payout_over_zero_earnings():
+    # Only a cancellation's compensation is read off the payout.
+    order = TalabatClient()._orders_from_csv(
+        _csv_from_rows(
+            [_rider_no_pay_row(**{"Order status": "Delivered", "Cancelled at": ""})]
+        )
+    )[0]
+    assert order.net_payable == Decimal("0.00")
+
+
+@pytest.mark.asyncio
+async def test_enrich_does_not_zero_a_rider_cancellation_compensation(monkeypatch):
+    client = TalabatClient()
+    monkeypatch.setattr(_tp, "_MAX_DETAIL_FETCHES", 0)
+    (csv_order,) = client._orders_from_csv(_csv_from_rows([_rider_no_pay_row()]))
+
+    async def fake_graphql(session, *, endpoint, query, variables, operation_name):
+        if operation_name == "ListOrders":
+            return _list_envelope(
+                [
+                    {
+                        "orderId": "4720839603",
+                        "vendorId": csv_order.external_outlet_id,
+                        "placedTimestamp": "2026-09-27T10:38:00Z",
+                        "subtotal": 80,
+                        "billableStatus": "BILLABLE",
+                        "billing": {"commissionAmount": 0, "netRevenue": 0},
+                    }
+                ]
+            )
+        raise AssertionError("detail must not be fetched once capped")
+
+    monkeypatch.setattr(client, "_graphql", fake_graphql)
+    (o,) = await client._enrich_orders(
+        SimpleNamespace(tokens=None),
+        [csv_order],
+        since=datetime(2026, 9, 27),
+        until=datetime(2026, 9, 27),
+    )
+    assert o.net_payable == Decimal("24.00")
+
+
 def test_net_payable_is_unknown_until_billed():
     order = TalabatClient()._orders_from_csv(
         _csv_from_rows([_dispute_row(**{"Estimated earnings": "0.00"})])

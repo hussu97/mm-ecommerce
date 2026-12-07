@@ -1956,6 +1956,57 @@ async def test_an_ordinary_cancellation_still_cannot_undo_a_delivery(monkeypatch
     assert order.aggregator_cancel_reason is None
 
 
+class _AutoDeliveredDB(_FakeDB):
+    """The latest `delivered` event was booked by the auto-deliver safety net."""
+
+    async def scalar(self, _stmt):
+        return promote._AUTODELIVER_ACTOR
+
+
+async def test_a_cancellation_undoes_a_delivery_only_the_safety_net_asserted(
+    monkeypatch,
+):
+    """AGG-20261114-063: Talabat cancelled it "Courier unreachable" before pickup,
+    the sweep did not see it for 8h, auto-deliver booked it delivered, and the
+    cancellation was then refused as a rewind. It stayed a full-gross sale."""
+    calls: list[tuple] = []
+
+    async def fake_transition(db, o, new_status, *, extra_from=(), on_invalid="raise"):
+        calls.append((new_status, tuple(extra_from)))
+        o.status = new_status
+        return True
+
+    monkeypatch.setattr(promote.order_lifecycle, "transition", fake_transition)
+    order = _mm_order(status=OrderStatusEnum.DELIVERED, aggregator_cancel_reason=None)
+
+    await promote._drive_status(
+        _AutoDeliveredDB(),
+        order,
+        _dispute(delivered_at=None, net_payable=Decimal("24.00")),
+    )
+
+    assert calls == [(OrderStatusEnum.CANCELLED, promote._FULL_REFUND_EXTRA_FROM)]
+    assert order.status == OrderStatusEnum.CANCELLED
+    assert order.marketplace_cancellation_net == Decimal("24.00")
+
+
+async def test_safety_net_delivery_is_not_inferred_once_the_channel_delivered():
+    order = _mm_order(status=OrderStatusEnum.DELIVERED)
+    # The channel's own delivered timestamp is evidence, whoever booked the rung.
+    assert not await promote._delivered_by_safety_net(
+        _AutoDeliveredDB(), order, _dispute()
+    )
+    # Not delivered in MM: nothing to undo.
+    assert not await promote._delivered_by_safety_net(
+        _AutoDeliveredDB(),
+        _mm_order(status=OrderStatusEnum.PACKED),
+        _dispute(delivered_at=None),
+    )
+    assert await promote._delivered_by_safety_net(
+        _AutoDeliveredDB(), order, _dispute(delivered_at=None)
+    )
+
+
 # ── every channel really does tell us the order finished ──────────────────────
 
 

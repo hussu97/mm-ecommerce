@@ -1962,6 +1962,17 @@ class TalabatClient(BaseAggregatorClient):
         for o in orders:
             oid = o.external_order_id or ""
             patch = fee_patches.get(oid)
+            if (
+                patch
+                and patch.get("net_payable") == 0
+                and (o.status or "").strip().lower() == "cancelled"
+                and (o.net_payable or 0) > 0
+            ):
+                # The billing APIs report a rider-fault "Is Payable: no"
+                # cancellation at earnings 0, like the CSV's own earnings column.
+                # The compensation `_orders_from_csv` read off the payout is what
+                # Talabat invoices (4720839603), so a 0 here must not erase it.
+                patch = {**patch, "net_payable": o.net_payable}
             items = replacements.get(oid)
             if patch and items:
                 out.append(replace(o, items=items, **patch))
@@ -2129,6 +2140,25 @@ class TalabatClient(BaseAggregatorClient):
             def fee(*columns: str) -> Decimal | None:
                 return _money(_first(row, *columns)) if billed else None
 
+            # "Estimated earnings" first: it is the signed net. "Payout Amount"
+            # is floored at 0.00 whenever Talabat pays nothing out: a cash order
+            # the rider collected (earnings 86.18, payout 0), or a refund where
+            # the shop owes Talabat its commission (earnings -33.08, payout 0).
+            # Read first, it filed a charged cancellation as net 0, and the P&L
+            # (`net_payable < 0`) left out the commission the shop really paid
+            # (AGG-20260913-034).
+            #
+            # The one row where the payout is the truth: a rider-fault
+            # cancellation Talabat marks "Is Payable: no". It still compensates
+            # the shop 30% (Vendor Refunds = Payout Amount), but reports
+            # earnings 0.00. Read as 0 it dropped money Talabat invoiced and
+            # paid (4720839603: payout = vendor refunds, earnings 0.00, and its
+            # invoice period came in above the orders' nets by that payout).
+            net_payable = fee("Estimated earnings", "Payout Amount")
+            payout = fee("Payout Amount")
+            if cancelled and net_payable == 0 and payout is not None and payout > 0:
+                net_payable = payout
+
             orders.append(
                 StandardOrder(
                     external_order_id=external,
@@ -2162,14 +2192,7 @@ class TalabatClient(BaseAggregatorClient):
                     delivery_fee=None,
                     vat_amount=_money(_first(row, "Tax Amount", "Tax Charge")),
                     cancellation_fee=fee("Avoidable cancellation fee"),
-                    # "Estimated earnings" first: it is the signed net. "Payout
-                    # Amount" is floored at 0.00 whenever Talabat pays nothing out:
-                    # a cash order the rider collected (earnings 86.18, payout 0),
-                    # or a refund where the shop owes Talabat its commission
-                    # (earnings -33.08, payout 0). Read first, it filed a charged
-                    # cancellation as net 0, and the P&L (`net_payable < 0`) left
-                    # out the commission the shop really paid (AGG-20260913-034).
-                    net_payable=fee("Estimated earnings", "Payout Amount"),
+                    net_payable=net_payable,
                     refund_amount=refund_amount,
                     # "Is Subscription Order" (Y/N) is Talabat Pro. Audited
                     # 2026-09-25 against the fee it drives: on 597 of 599 billed,
