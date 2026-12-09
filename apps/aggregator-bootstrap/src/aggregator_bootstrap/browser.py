@@ -816,6 +816,36 @@ async def _await_careem_bearer(
             pass
 
 
+#: Where Careem's partner SPA lands while it trades the OIDC `code` for its
+#: identity token. The URL stays on this callback for a moment after the bearer
+#: calls have already fired, and it contains "auth"/"identity", so the generic
+#: login-URL check reads it as signed out.
+_CAREEM_OIDC_CALLBACK = "/saturn-ext/auth/identity"
+_PROBE_SETTLE_SECONDS = 15
+
+
+async def _probe_page_signed_in(channel: str, page, captured: dict[str, str]) -> bool:
+    """Whether the post-login probe page is a signed-in surface, so the session
+    should be re-snapshotted from it.
+
+    On 2026-12-09 two human logins to Careem were thrown away because of this
+    check. The probe captured the partner bearer, but `page_looks_authenticated`
+    ran while the SPA was still parked on its OIDC callback
+    (`/saturn-ext/auth/identity?code=…`), which looks like a login URL. The
+    caller then kept the snapshot taken *before* the probe, which had no bearer,
+    and refused to push. Fix: wait out the callback, and treat a captured
+    Careem bearer as proof of sign-in, since only an authenticated partner call
+    carries it.
+    """
+    for _ in range(_PROBE_SETTLE_SECONDS):
+        if await page_looks_authenticated(channel, page):
+            return True
+        if channel != "careem" or _CAREEM_OIDC_CALLBACK not in page.url:
+            break
+        await asyncio.sleep(1)
+    return channel == "careem" and bool(captured.get("authorization"))
+
+
 def _assert_careem_bearer_captured(
     channel: str, captured: dict[str, str], seen: list[str] | None = None
 ) -> None:
@@ -1089,7 +1119,7 @@ async def login_interactive(channel: str) -> ProbeResult:
                 # 401'd forever. Wait for the bearer, same as the warm path.
                 if channel == "careem":
                     await _await_careem_bearer(page, captured)
-                if await page_looks_authenticated(channel, page):
+                if await _probe_page_signed_in(channel, page, captured):
                     result = await _snapshot_context(channel, context, page, captured)
                 else:
                     logger.warning(
@@ -1351,7 +1381,7 @@ async def login_with_account(
                 # 401'd forever. Wait for the bearer, same as the warm path.
                 if channel == "careem":
                     await _await_careem_bearer(page, captured)
-                if await page_looks_authenticated(channel, page):
+                if await _probe_page_signed_in(channel, page, captured):
                     result = await _snapshot_context(channel, context, page, captured)
                 else:
                     logger.warning(

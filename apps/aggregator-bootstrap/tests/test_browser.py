@@ -473,3 +473,59 @@ def test_bearer_guard_names_the_paths_the_page_really_called():
         _assert_careem_bearer_captured(
             "careem", {}, seen=["https://partners.careem.com/api/v2/merchant/x"]
         )
+
+
+
+class _UrlPage:
+    """A page whose URL moves on each time the code sleeps (the SPA redirecting)."""
+
+    def __init__(self, *urls: str):
+        self._urls = list(urls)
+
+    @property
+    def url(self) -> str:
+        return self._urls[0]
+
+    def tick(self) -> None:
+        if len(self._urls) > 1:
+            self._urls.pop(0)
+
+
+def _probe_env(monkeypatch, page: _UrlPage):
+    from aggregator_bootstrap import browser as B
+
+    async def _authed(channel, p):
+        return "partners.careem.com" in p.url and "/auth/" not in p.url
+
+    async def _tick(_s):
+        page.tick()
+
+    monkeypatch.setattr(B, "page_looks_authenticated", _authed)
+    monkeypatch.setattr(B.asyncio, "sleep", _tick)
+    return B
+
+
+CALLBACK = "https://partners.careem.com/saturn-ext/auth/identity?code=abc"
+FINANCES = "https://partners.careem.com/saturn-ext/merchant/finances"
+BEARER = {"authorization": "Bearer x"}
+
+
+def test_probe_waits_out_the_careem_oidc_callback(monkeypatch):
+    """2026-12-09: the probe ran while the SPA sat on its OIDC callback, so a
+    good login was discarded. The check now waits for the URL to move on."""
+    page = _UrlPage(CALLBACK, CALLBACK, FINANCES)
+    B = _probe_env(monkeypatch, page)
+    assert asyncio.run(B._probe_page_signed_in("careem", page, {}))
+
+
+def test_captured_bearer_proves_a_careem_session_still_on_the_callback(monkeypatch):
+    page = _UrlPage(CALLBACK)
+    B = _probe_env(monkeypatch, page)
+    assert asyncio.run(B._probe_page_signed_in("careem", page, BEARER))
+    assert not asyncio.run(B._probe_page_signed_in("careem", page, {}))
+
+
+def test_probe_check_unchanged_for_other_channels(monkeypatch):
+    page = _UrlPage("https://partner-hub.deliveroo.com/login")
+    B = _probe_env(monkeypatch, page)
+    assert not asyncio.run(B._probe_page_signed_in("deliveroo", page, BEARER))
