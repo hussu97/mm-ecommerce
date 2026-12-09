@@ -616,3 +616,134 @@ async def test_fetch_finance_combines_invoices_payouts_and_billing_entries(monke
     # The per-order fee patch is carried for the finance persist to apply.
     assert [p.external_order_id for p in result.order_fee_updates] == ["170599972"]
     assert result.order_fee_updates[0].commission_amount == Decimal("25.00")
+
+
+# ── 2026-12-09: orders the rolling `partner-orders-minimal` window dropped ─────
+
+
+def _gap_client(monkeypatch, *, minimal_rows, entries, details, billing_error=None):
+    client = CareemClient()
+    calls: list[str] = []
+
+    async def fake_discover(session):
+        return [
+            {
+                "external_company_id": "1026653",
+                "external_brand_id": "1029671",
+                "external_outlet_id": "1067984",
+                "active": True,
+            },
+            {
+                "external_company_id": "1026653",
+                "external_brand_id": "1029671",
+                "external_outlet_id": "1087801",
+                "active": False,
+            },
+        ]
+
+    async def fake_request_json(session, method, url, *, json_body=None, params=None):
+        calls.append(url)
+        if url.endswith("/partner-orders-minimal"):
+            return {"orders": minimal_rows}
+        if url.endswith("/billingEntries/list"):
+            if billing_error:
+                raise billing_error
+            return {"billingEntries": entries, "paginationInfo": {"totalRecords": 1}}
+        if "/v2/admin/orders/" in url:
+            oid = url.split("/v2/admin/orders/")[1].split("?")[0]
+            return details.get(oid)
+        raise AssertionError(f"unexpected url {url}")
+
+    monkeypatch.setattr(client, "discover_outlets", fake_discover)
+    monkeypatch.setattr(client, "request_json", fake_request_json)
+    monkeypatch.setattr(client, "_city_id", lambda session: "1")
+    return client, calls
+
+
+def _entry(ref, outlet=1067984, billable_type="MERCHANT"):
+    return {
+        **_ENTRY,
+        "referenceId": ref,
+        "billableId": outlet,
+        "billableType": billable_type,
+    }
+
+
+_WINDOW = dict(
+    since=datetime(2026, 12, 1, tzinfo=timezone.utc),
+    until=datetime(2026, 12, 3, tzinfo=timezone.utc),
+)
+
+
+async def test_fetch_sales_recovers_billed_orders_the_rolling_window_dropped(
+    monkeypatch,
+):
+    """The order feed answered nothing for 1-3 Dec (rolling window), but billing
+    named the orders; each is rebuilt from its detail and attributed to its
+    outlet. Inactive outlets, non-merchant rows and already-listed ids are not
+    re-fetched."""
+    detail = {**_DETAIL, "id": 179726372, "created_at": "2026-12-01T02:43:57+00:00"}
+    client, calls = _gap_client(
+        monkeypatch,
+        minimal_rows=[],
+        entries=[
+            _entry("179726372"),
+            _entry("179726372"),  # duplicate entry, one fetch
+            _entry("170000001", outlet=1087801),  # inactive outlet
+            _entry("170000002", billable_type="COMPANY"),
+        ],
+        details={"179726372": detail},
+    )
+    result = await client.fetch_sales(object(), **_WINDOW)
+    assert [o.external_order_id for o in result.orders] == ["179726372"]
+    order = result.orders[0]
+    assert order.external_outlet_id == "1067984"
+    assert order.business_date == "2026-12-01"
+    assert order.gross_sales == Decimal("55")
+    assert order.items
+    assert "1 order(s) recovered from billing" in result.truncation_note
+    assert sum("/v2/admin/orders/" in c for c in calls) == 1
+
+
+async def test_fetch_sales_does_not_refetch_orders_the_window_listed(monkeypatch):
+    row = {
+        "id": 179726372,
+        "status": "delivered",
+        "created_at": "2026-12-01T02:43:57+00:00",
+        "price": {"total": 45},
+        "merchant": {"id": 1067984},
+    }
+    detail = {**_DETAIL, "id": 179726372, "created_at": "2026-12-01T02:43:57+00:00"}
+    client, calls = _gap_client(
+        monkeypatch,
+        minimal_rows=[row],
+        entries=[_entry("179726372")],
+        details={"179726372": detail},
+    )
+    result = await client.fetch_sales(object(), **_WINDOW)
+    assert [o.external_order_id for o in result.orders] == ["179726372"]
+    assert sum("/v2/admin/orders/" in c for c in calls) == 1  # the window's own
+    assert result.truncation_note is None
+
+
+async def test_a_billing_failure_does_not_lose_the_sales_pass(monkeypatch):
+    client, _ = _gap_client(
+        monkeypatch,
+        minimal_rows=[],
+        entries=[],
+        details={},
+        billing_error=RuntimeError("careem 500"),
+    )
+    result = await client.fetch_sales(object(), **_WINDOW)
+    assert result.orders == []
+    assert "billing gap fill failed" in result.truncation_note
+
+
+async def test_a_billed_order_without_detail_is_reported_not_invented(monkeypatch):
+    client, _ = _gap_client(
+        monkeypatch, minimal_rows=[], entries=[_entry("179726372")], details={}
+    )
+    result = await client.fetch_sales(object(), **_WINDOW)
+    assert result.orders == []
+    assert "0 order(s) recovered from billing" in result.truncation_note
+    assert "1 without detail" in result.truncation_note

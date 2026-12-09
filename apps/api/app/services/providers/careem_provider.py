@@ -907,12 +907,90 @@ class CareemClient(BaseAggregatorClient):
                     if detail is not None
                     else minimal
                 )
+        # `partner-orders-minimal` is a rolling window, so a range older than it
+        # (a backfill after the session was down, 2026-12-09) silently lists
+        # nothing. The billing feed honours the dates and names every order it
+        # billed, and the detail endpoint answers for any id, so the orders the
+        # window dropped are recovered from there.
+        recovered, recover_note = await self._orders_missing_from_window(
+            session, outlets, seen, since=since, until=until
+        )
+        orders.extend(recovered)
+
         notes = []
         if detail_failures:
             notes.append(f"{detail_failures} order detail(s) unavailable")
         if capped:
             notes.append(f"detail fetch capped at {_MAX_DETAIL_FETCHES}")
+        if recover_note:
+            notes.append(recover_note)
         return SalesResult(orders=orders, truncation_note="; ".join(notes) or None)
+
+    async def _orders_missing_from_window(
+        self,
+        session: LoadedSession,
+        outlets: list[dict[str, Any]],
+        seen: set[str],
+        *,
+        since: datetime,
+        until: datetime,
+    ) -> tuple[list[StandardOrder], str | None]:
+        """Orders the billing feed has for the window that the rolling order feed
+        did not list, each built from its `v2/admin/orders/{id}` detail.
+
+        Only an order whose detail comes back is returned: a billing entry alone
+        has no items, time or status, and a thin order would stay that way. Auth
+        failures propagate; anything else is a note, never a lost sales pass.
+        """
+        active = {str(o["external_outlet_id"]) for o in outlets if o.get("active")}
+        try:
+            entries = await self._billing_entries(session, since=since, until=until)
+        except AggregatorAuthError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — the window's orders still stand
+            logger.exception("careem billing-entry gap fill failed")
+            return [], f"billing gap fill failed: {exc}"
+        missing: dict[str, str] = {}
+        for entry in entries:
+            ref, outlet = entry.get("referenceId"), entry.get("billableId")
+            if not ref or outlet is None or entry.get("billableType") != "MERCHANT":
+                continue
+            ref, outlet = str(ref), str(outlet)
+            if ref in seen or outlet not in active:
+                continue
+            missing.setdefault(ref, outlet)
+        recovered: list[StandardOrder] = []
+        failed = 0
+        for ref, outlet in missing.items():
+            if len(seen) >= _MAX_DETAIL_FETCHES:
+                break
+            seen.add(ref)
+            try:
+                detail = await self._fetch_detail(session, ref)
+            except AggregatorAuthError:
+                raise
+            except Exception:  # noqa: BLE001 — one bad detail must not lose the run
+                logger.exception("careem recovered order %s detail failed", ref)
+                detail = None
+            if detail is None:
+                failed += 1
+                continue
+            stub = StandardOrder(external_order_id=ref, external_outlet_id=outlet)
+            recovered.append(self._order_from_detail(detail, stub))
+        if not missing:
+            return recovered, None
+        logger.info(
+            "careem: recovered %d order(s) from billing beyond the order window"
+            " (%d without detail)",
+            len(recovered),
+            failed,
+        )
+        note = (
+            f"{len(recovered)} order(s) recovered from billing beyond the order window"
+        )
+        if failed:
+            note += f", {failed} without detail"
+        return recovered, note
 
     async def _fetch_detail(
         self, session: LoadedSession, order_id: str
