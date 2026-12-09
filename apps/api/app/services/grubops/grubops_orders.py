@@ -214,7 +214,7 @@ async def sweep_once() -> int:
         # with only that one connection held.
         try:
             summaries = await provider.list_orders(
-                statuses=grubops_orders_service.LIVE_STATUSES
+                statuses=grubops_orders_service.POLLED_STATUSES
             )
         except GrubOpsError:
             # A listing failure does not skip the auto-close below: closing a

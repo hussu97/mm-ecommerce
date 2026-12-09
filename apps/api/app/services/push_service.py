@@ -501,6 +501,44 @@ async def notify_order_placed(db: AsyncSession, order: Order) -> None:
     )
 
 
+async def notify_order_rejected(
+    db: AsyncSession, order: Order, *, reason: str | None
+) -> None:
+    """A marketplace order was turned away before it reached the shop.
+
+    GrubTech rejects an order on arrival when it holds one of its items out of
+    stock, and the customer sees a cancellation. Nothing was made, so this is a
+    notice rather than an order: no alarm, no print, no acknowledgement. It is
+    the one way the counter learns that a customer tried to buy something it had
+    off sale, which is often the cue to restock or put it back on.
+    """
+    if not order.branch_id:
+        return
+    channel = (order.aggregator_channel or "Marketplace").title()
+    reference = order.external_reference or order.order_number
+    body = f"{channel} #{reference} · AED {order.total:.2f}"
+    if reason:
+        body = f"{body}\n{reason}"
+    payload = _alert(
+        f"{channel} order rejected",
+        body,
+        sound="default",
+        extra={
+            "event": "order_rejected",
+            "order_number": order.order_number,
+            "order_id": str(order.id),
+            "branch_id": str(order.branch_id),
+            "requires_acknowledgement": False,
+        },
+    )
+    await _send_after_commit(
+        db,
+        order.branch_id,
+        payload=payload,
+        collapse_id=f"rejected-{order.order_number}",
+    )
+
+
 async def notify_rider_assigned(
     db: AsyncSession,
     order: Order,

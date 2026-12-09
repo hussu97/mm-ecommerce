@@ -69,6 +69,7 @@ __all__ = [
     "is_enabled",
     "ingest",
     "LIVE_STATUSES",
+    "POLLED_STATUSES",
     "sweep_auto_close",
     "sweep_open_orders",
 ]
@@ -585,6 +586,18 @@ def _placed_at(info: dict) -> datetime | None:
 #: reason can be read off the event's own description when the header omits it.
 _CANCEL_STATUSES = {"OrderCanceled", "OrderRejected", "OrderFailed"}
 
+#: What the sweep asks GrubOps for: the live ladder AND the endings. An order
+#: GrubTech rejects on arrival (an option it holds out of stock, 2026-12-09
+#: Barsha Keeta 6087843699464432) is never live, so a live-only listing never
+#: saw it and nobody at the shop knew a customer had been turned away.
+POLLED_STATUSES: list[str] = [*LIVE_STATUSES, *sorted(_CANCEL_STATUSES)]
+
+#: A rejection is worth telling the counter about while it can still act on it
+#: (restock, put the item back on). The first sweep after this shipped filed
+#: every rejection still in GrubTech's window, some a day old, and those are
+#: recorded without ringing anybody.
+_REJECTION_NOTICE_WINDOW = timedelta(hours=2)
+
 
 def _cancel_reason(info: dict) -> str | None:
     """Why GrubOps cancelled this order, verbatim, or None.
@@ -694,8 +707,12 @@ async def ingest(db, info: dict, order_map: GrubOpsOrderMap) -> None:
     gr_status = header.get("orderStatus") or info.get("orderStatus")
     target = _STATUS_TO_MM.get(gr_status)
 
+    # First seen already ended (rejected on arrival, cancelled before we polled
+    # it live): file it so the order list says what happened, but it was never
+    # made — no register, no doorbell, no kitchen ticket, no stock.
+    born_cancelled = order_map.mm_order_id is None and gr_status in _CANCEL_STATUSES
     if order_map.mm_order_id is None:
-        order = await _create_order(db, info, order_map)
+        order = await _create_order(db, info, order_map, quiet=born_cancelled)
         if order is None:
             return
         order_map.mm_order_id = order.id
@@ -720,6 +737,23 @@ async def ingest(db, info: dict, order_map: GrubOpsOrderMap) -> None:
         await _apply_status(
             db, order, target, info.get("orderHistories") or [], reason=reason
         )
+        if born_cancelled:
+            from app.services import push_service
+
+            logger.warning(
+                "GrubOps %s order %s (%s) was %s before it reached the shop: %s",
+                order.aggregator_channel,
+                order_map.external_id,
+                order.order_number,
+                gr_status,
+                reason or "no reason given",
+            )
+            # A rejected order often has no OrderCreated event; the header's own
+            # timestamp is the fallback. With neither, stay quiet rather than
+            # ring the counter about something that may be days old.
+            placed = _placed_at(info) or _parse_ts(header.get("createdAt"))
+            if placed is not None and utcnow() - placed <= _REJECTION_NOTICE_WINDOW:
+                await push_service.notify_order_rejected(db, order, reason=reason)
 
     order_map.last_grubops_status = gr_status
     order_map.raw = info
@@ -919,7 +953,16 @@ def _write_order_lines(db, order, groups, products, options, money_fields) -> in
     return unmapped
 
 
-async def _create_order(db, info: dict, order_map: GrubOpsOrderMap) -> Order | None:
+async def _create_order(
+    db, info: dict, order_map: GrubOpsOrderMap, *, quiet: bool = False
+) -> Order | None:
+    """Create the MM order for a GrubOps order, or adopt a promotion's gap-fill.
+
+    `quiet` files an order that ended before it reached the shop (rejected or
+    cancelled on arrival): the record and its lines only. It is not put on the
+    register, rings nothing, and draws no stock, because nothing was made — the
+    cancellation that follows then has nothing to give back.
+    """
     header = info.get("orderHeader") or {}
     customer = info.get("customer") or {}
 
@@ -1139,7 +1182,7 @@ async def _create_order(db, info: dict, order_map: GrubOpsOrderMap) -> Order | N
     from app.services.pos import pos_order_service
 
     branch = await db.get(Branch, branch_id, options=branch_joined_loads())
-    if branch is not None:
+    if branch is not None and not quiet:
         await pos_order_service.attach_aggregator_order(db, order, branch)
         await db.flush()
         await push_service.notify_order_placed(db, order)
@@ -1157,10 +1200,12 @@ async def _create_order(db, info: dict, order_map: GrubOpsOrderMap) -> Order | N
     # so everything except the fees is stamped now.
     await order_fees.stamp(db, order)
 
-    await _decrement_stock(db, order.id)
-    # This order is now holding the stock it drew, so a later cancellation returns
-    # exactly that through `order_lifecycle._move_stock` (gated on the flag).
-    order.stock_drawn = True
+    if not quiet:
+        await _decrement_stock(db, order.id)
+        # This order is now holding the stock it drew, so a later cancellation
+        # returns exactly that through `order_lifecycle._move_stock` (gated on the
+        # flag).
+        order.stock_drawn = True
     if unmapped:
         logger.warning(
             "GrubOps order %s ingested with %d unmapped line(s)",

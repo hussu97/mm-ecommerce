@@ -1485,3 +1485,202 @@ async def test_reverse_maps_resolves_foodics_minted_external_id():
     )
     assert products == {}
     assert options == {foodics_option: {"modifier_option_id": mm_option}}
+
+
+# ── 2026-12-09: orders GrubTech rejects on arrival ───────────────────────────
+
+
+def test_the_sweep_polls_rejections_as_well_as_live_orders():
+    """Barsha Keeta 6087843699464432 was rejected on arrival (an option held out
+    of stock) and, never being live, never reached MM. The poll now asks for the
+    endings too, and each still maps to an MM status."""
+    polled = loop.grubops_orders_service.POLLED_STATUSES
+    assert set(g.LIVE_STATUSES) <= set(polled)
+    assert {"OrderRejected", "OrderCanceled", "OrderFailed"} <= set(polled)
+    for status in polled:
+        assert status in g._STATUS_TO_MM
+
+
+def _rejected_info(created_at=None):
+    from datetime import datetime, timezone
+
+    created = created_at or datetime.now(timezone.utc).isoformat()
+    return {
+        "orderHeader": {
+            "orderStatus": "OrderRejected",
+            "totalPrice": 45,
+            "createdAt": created,
+        },
+        "orderLines": [
+            {
+                "type": "ITEM",
+                "name": "Nutella Cookie Melt",
+                "recipeId": "R1",
+                "unitPrice": 0,
+                "quantity": 1,
+            },
+            {
+                "type": "MODIFIER",
+                "name": "250 grams",
+                "modifierId": "M1",
+                "unitPrice": 45,
+                "quantity": 1,
+            },
+        ],
+        "orderHistories": [
+            {
+                "status": "OrderRejected",
+                "description": "[250 grams, 250 grams] are not available in this location",
+            }
+        ],
+    }
+
+
+async def _create(quiet: bool):
+    order_map = SimpleNamespace(
+        location_id="L1",
+        grubops_order_id="G1",
+        external_id="6087843699464432",
+        source_channel="Keeta 2.0",
+        last_push_error=None,
+    )
+    added: list = []
+    db = AsyncMock()
+    db.get = AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4()))  # a branch
+    db.add = added.append
+    db.flush = AsyncMock()
+    db.execute = AsyncMock()
+    db.begin_nested = nullcontext
+    db.scalar = AsyncMock(return_value=None)
+    attach, notify, decrement = AsyncMock(), AsyncMock(), AsyncMock()
+    from app.services import push_service
+    from app.services.pos import pos_order_service
+
+    with (
+        patch.object(g, "_resolve_branch", AsyncMock(return_value=uuid.uuid4())),
+        patch.object(
+            g,
+            "_reverse_maps",
+            AsyncMock(
+                return_value=(
+                    {"R1": uuid.uuid4()},
+                    {"M1": {"modifier_option_id": uuid.uuid4()}},
+                )
+            ),
+        ),
+        patch.object(g, "_generate_order_number", AsyncMock(return_value="AGG-X-1")),
+        patch.object(g, "_decrement_stock", decrement),
+        patch.object(g.order_fees, "stamp", AsyncMock()),
+        patch.object(pos_order_service, "attach_aggregator_order", attach),
+        patch.object(push_service, "notify_order_placed", notify),
+    ):
+        order = await g._create_order(db, _rejected_info(), order_map, quiet=quiet)
+    return order, attach, notify, decrement, added
+
+
+@pytest.mark.asyncio
+async def test_a_quiet_create_files_the_record_but_never_reaches_the_shop():
+    order, attach, notify, decrement, added = await _create(quiet=True)
+    assert order is not None
+    assert any(isinstance(a, g.OrderItem) for a in added)  # the lines are kept
+    attach.assert_not_awaited()
+    notify.assert_not_awaited()
+    decrement.assert_not_awaited()
+    assert not getattr(order, "stock_drawn", False)
+
+
+@pytest.mark.asyncio
+async def test_a_normal_create_still_rings_the_register_and_draws_stock():
+    order, attach, notify, decrement, _ = await _create(quiet=False)
+    attach.assert_awaited_once()
+    notify.assert_awaited_once()
+    decrement.assert_awaited_once()
+    assert order.stock_drawn is True
+
+
+def _ingest_map(mm_order_id=None):
+    return SimpleNamespace(
+        mm_order_id=mm_order_id,
+        grubops_order_id="G1",
+        external_id="6087843699464432",
+        raw=None,
+        foodics_order_id=None,
+        last_grubops_status=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_order_first_seen_rejected_is_filed_cancelled_with_a_notice():
+    order = SimpleNamespace(
+        id=uuid.uuid4(),
+        order_number="AGG-X-1",
+        aggregator_channel="keeta",
+        status=OrderStatusEnum.CREATED,
+    )
+    create = AsyncMock(return_value=order)
+    apply = AsyncMock()
+    notice = AsyncMock()
+    from app.services import push_service
+
+    db = AsyncMock()
+    with (
+        patch.object(g, "_create_order", create),
+        patch.object(g, "_apply_status", apply),
+        patch.object(push_service, "notify_order_rejected", notice),
+    ):
+        await g.ingest(db, _rejected_info(), _ingest_map())
+
+    assert create.await_args.kwargs == {"quiet": True}
+    target = apply.await_args.args[2]
+    assert target == OrderStatusEnum.CANCELLED
+    assert apply.await_args.kwargs["reason"].startswith("[250 grams, 250 grams]")
+    notice.assert_awaited_once()
+    assert notice.await_args.kwargs["reason"].startswith("[250 grams")
+
+
+@pytest.mark.asyncio
+async def test_a_live_order_that_is_later_cancelled_gets_no_rejection_notice():
+    order = SimpleNamespace(
+        id=uuid.uuid4(),
+        order_number="AGG-X-2",
+        aggregator_channel="keeta",
+        status=OrderStatusEnum.ARRIVED_AT_POS,
+        items=[],
+    )
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = order
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=result)
+    notice = AsyncMock()
+    from app.services import push_service
+
+    with (
+        patch.object(g, "_apply_status", AsyncMock()),
+        patch.object(push_service, "notify_order_rejected", notice),
+    ):
+        await g.ingest(db, _rejected_info(), _ingest_map(mm_order_id=order.id))
+    notice.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_stale_rejection_is_filed_without_ringing_the_counter():
+    """The first sweep after this shipped files rejections up to a day old; those
+    are recorded but must not send the counter a burst of stale notices."""
+    order = SimpleNamespace(
+        id=uuid.uuid4(),
+        order_number="AGG-X-3",
+        aggregator_channel="keeta",
+        status=OrderStatusEnum.CREATED,
+    )
+    notice = AsyncMock()
+    from app.services import push_service
+
+    with (
+        patch.object(g, "_create_order", AsyncMock(return_value=order)),
+        patch.object(g, "_apply_status", AsyncMock()),
+        patch.object(push_service, "notify_order_rejected", notice),
+    ):
+        await g.ingest(
+            AsyncMock(), _rejected_info("2026-12-08T08:02:42.419Z"), _ingest_map()
+        )
+    notice.assert_not_awaited()
