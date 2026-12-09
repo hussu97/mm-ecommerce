@@ -1709,3 +1709,24 @@ async def test_a_stale_rejection_is_filed_without_ringing_the_counter():
             AsyncMock(), _rejected_info("2026-12-08T08:02:42.419Z"), _ingest_map()
         )
     notice.assert_not_awaited()
+
+
+def test_a_rejected_order_is_dated_by_the_header_when_it_has_no_created_event():
+    info = {
+        "orderHeader": {"createdAt": "2026-12-09T09:40:44Z"},
+        "orderLines": [{"createdAt": None}],
+        "orderHistories": [
+            {"status": "OrderRejected", "timeStamp": "2026-12-09T09:40:44Z"}
+        ],
+    }
+    placed = g._placed_at(info)
+    assert placed is not None and placed.isoformat().startswith("2026-12-09T09:40:44")
+
+
+def test_cancelling_an_order_that_never_reached_the_register_does_not_void_a_check():
+    order = SimpleNamespace(pos_status=None, closed_at=None)
+    g._sync_pos_status(order, OrderStatusEnum.CANCELLED)
+    assert order.pos_status is None
+    on_register = SimpleNamespace(pos_status="active", closed_at=None)
+    g._sync_pos_status(on_register, OrderStatusEnum.CANCELLED)
+    assert on_register.pos_status == "void"

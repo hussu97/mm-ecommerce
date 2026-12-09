@@ -579,7 +579,12 @@ def _placed_at(info: dict) -> datetime | None:
         if isinstance(line, dict)
     ]
     line_times = [t for t in line_times if t]
-    return min(line_times) if line_times else None
+    if line_times:
+        return min(line_times)
+    # An order rejected on arrival has no OrderCreated event and no line times
+    # (Barsha Keeta 6087843699464432, filed at 16:25 for a 13:40 order); the
+    # header's own creation time is the marketplace's placement.
+    return _parse_ts((info.get("orderHeader") or {}).get("createdAt"))
 
 
 #: The GrubOps history statuses that mean "the order ended cancelled", so the
@@ -754,7 +759,7 @@ async def ingest(db, info: dict, order_map: GrubOpsOrderMap) -> None:
             # A rejected order often has no OrderCreated event; the header's own
             # timestamp is the fallback. With neither, stay quiet rather than
             # ring the counter about something that may be days old.
-            placed = _placed_at(info) or _parse_ts(header.get("createdAt"))
+            placed = _placed_at(info)
             if placed is not None and utcnow() - placed <= _REJECTION_NOTICE_WINDOW:
                 await push_service.notify_order_rejected(db, order, reason=reason)
 
@@ -1316,6 +1321,10 @@ async def _apply_status(
 
 def _sync_pos_status(order: Order, mm_status: OrderStatusEnum) -> None:
     pos = _POS_STATUS.get(mm_status)
+    if pos == PosOrderStatusEnum.VOID.value and order.pos_status is None:
+        # Never on the register (filed quietly, rejected on arrival): there is
+        # no check to void.
+        return
     if pos is not None:
         order.pos_status = pos
         # A closed check has to carry the moment it closed. The counter stamps
