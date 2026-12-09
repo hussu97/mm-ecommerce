@@ -20,6 +20,7 @@ import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 from ..config import settings
 from ..mailbox import OTPPollingError, wait_for_otp
@@ -1029,6 +1030,7 @@ async def login_careem(
     try:
         otp_since = await _careem_submit_email(page, email_input, address)
         logger.info("careem: after email submit, url=%s", page.url)
+        await _careem_log_state(page, "after-email-submit")
         if await _careem_is_authenticated(page):
             outcome = "authed"
         else:
@@ -1039,11 +1041,21 @@ async def login_careem(
             if outcome == "unknown" and await _careem_email_form_still_up(page):
                 outcome = "score_fail"
     except AntiBotChallengeError:
-        logger.warning(
-            "careem: v2 solve failed at %s — reloading the email step once",
-            page.url,
-        )
-        outcome = "score_fail"
+        if await _careem_otp_step_visible(page):
+            logger.info("careem: challenge reported but the code screen is up")
+            outcome = "otp"
+        else:
+            logger.warning(
+                "careem: v2 solve failed at %s — reloading the email step once",
+                page.url,
+            )
+            outcome = "score_fail"
+    await _careem_log_state(page, f"outcome-{outcome}")
+
+    if outcome == "score_fail" and await _careem_otp_step_visible(page):
+        # Never reload away a sent code.
+        logger.info("careem: score_fail overridden — the code screen is up")
+        outcome = "otp"
 
     if outcome == "score_fail":
         logger.warning(
@@ -1061,7 +1073,10 @@ async def login_careem(
             return page
         otp_since = await _careem_submit_email(page, email_input, address)
         logger.info("careem: after email submit retry, url=%s", page.url)
-        if await _careem_challenge_ui_present(page):
+        await _careem_log_state(page, "after-email-retry")
+        if not await _careem_otp_step_visible(
+            page
+        ) and await _careem_challenge_ui_present(page):
             await _careem_wait_out_challenge(page)
 
     # Verification-code step — one code box, submit, done. Same SPA, same slow
@@ -1078,10 +1093,7 @@ async def login_careem(
     # present a verification-code input" — while the debug shot showed the field
     # plainly on screen (2026-09-04). Match the realistic set; the union stays a
     # superset of the old selector, so a `type=text` code box is still caught.
-    otp_input = page.locator(
-        "input[autocomplete='one-time-code'], input[inputmode='numeric'], "
-        "input[type='tel'], input[type='number'], input[type='text']"
-    ).first
+    otp_input = page.locator(_CAREEM_OTP_INPUT).first
     if not await _careem_input_ready(otp_input):
         if await _careem_is_authenticated(page):
             return page
@@ -1113,6 +1125,7 @@ async def login_careem(
     await _careem_submit(page, otp_input)
     await page.wait_for_timeout(4_000)
     logger.info("careem: after OTP submit, url=%s", page.url)
+    await _careem_log_state(page, "after-otp-submit")
 
     # Password step — Careem asks for the account password AFTER the OTP
     # ("Enter Careem password"), so the flow is email → OTP → password.
@@ -1276,17 +1289,38 @@ _CAREEM_EXECUTE_JS = """async (info) => {
   }
 }"""
 
+#: Only a challenge the user could actually see counts. Google keeps the v2
+#: `bframe` (image-puzzle) iframe in the DOM, parked off-screen and hidden, for
+#: the life of the page once a v2 widget has rendered. The old probe counted it
+#: by its `src` alone, so it still reported "reCAPTCHA v2" on the
+#: verification-code screen after the email had gone through. The worker then
+#: tried to click a checkbox that wasn't there, gave up and reloaded the email
+#: step, discarding the code Careem had just sent (2026-12-09: 189 failed
+#: re-logins while OTP mails kept arriving). Visibility is checked up the
+#: ancestor chain because Google hides the container, not the frame.
 _CAREEM_CHALLENGE_PROBE_JS = """() => {
+  const shown = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2 || r.bottom <= 0 || r.right <= 0) return false;
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+      const cs = getComputedStyle(n);
+      if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+      if (parseFloat(cs.opacity || '1') === 0) return false;
+    }
+    return true;
+  };
   const iframes = [...document.querySelectorAll('iframe')].map(f => ({
     id: f.id || '',
     src: f.src || '',
     title: (f.title || '').toLowerCase(),
+    visible: shown(f),
   }));
-  const v2 = iframes.some(f =>
+  const v2 = iframes.some(f => f.visible && (
     f.id === 'recaptcha'
     || /bframe/i.test(f.src)
     || /recaptcha challenge/i.test(f.title)
-  );
+    || (f.src.includes('recaptcha/api2/anchor') && f.src.includes('size=normal'))
+  ));
   const checkbox = !!document.querySelector(
     '.recaptcha-checkbox, #recaptcha-anchor'
   );
@@ -1331,6 +1365,10 @@ def _careem_challenge_ui_from(probe: dict | None, body: str) -> bool:
         return True
     for frame in probe.get("iframes") or []:
         if not isinstance(frame, dict):
+            continue
+        # A frame the probe measured as hidden is not a challenge (see the
+        # probe's comment); frames from an older probe carry no flag.
+        if frame.get("visible") is False:
             continue
         if (frame.get("id") or "") == "recaptcha":
             return True
@@ -1419,6 +1457,60 @@ async def _careem_wait_for_grecaptcha(page) -> bool:
     return True
 
 
+_CAREEM_OTP_INPUT = (
+    "input[autocomplete='one-time-code'], input[inputmode='numeric'], "
+    "input[type='tel'], input[type='number'], input[name='otp_code'], "
+    "input[type='text']"
+)
+
+
+async def _careem_otp_step_visible(page) -> bool:
+    """Whether Careem is showing the verification-code screen, i.e. the email
+    went through and a code is on its way. It beats any challenge signal: past
+    this point a reload throws the sent code away."""
+    try:
+        body = await _careem_page_body(page)
+        if "verification code was sent" in body or "enter verification code" in body:
+            return True
+        return await page.locator("input[name='otp_code']").first.is_visible(
+            timeout=400
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_CAREEM_STATE_JS = """() => {
+  const vis = (el) => !!(el.offsetWidth || el.offsetHeight);
+  const t = (document.body ? document.body.innerText : '').toLowerCase();
+  return {
+    inputs: [...document.querySelectorAll('input')].filter(vis)
+      .map(i => i.name || i.type).slice(0, 6),
+    otp_sent: t.includes('verification code was sent'),
+    not_robot: t.includes("i'm not a robot"),
+    error: ['please try again', 'something went wrong', 'unusual traffic',
+            'invalid code', 'incorrect', 'expired'].filter(m => t.includes(m)),
+  };
+}"""
+
+
+async def _careem_log_state(page, step: str) -> None:
+    """One line per decision point, so a failed re-login says which screen it
+    was on when it gave up (the 189-failure run logged only "reCAPTCHA v2" and
+    hid that every attempt had already reached the code screen)."""
+    try:
+        state = await _careem_eval(page, _CAREEM_STATE_JS)
+        challenge = await _careem_challenge_ui_present(page)
+        logger.info(
+            "careem[%s]: path=%s visible_challenge=%s state=%s",
+            step,
+            urlparse(page.url).path,
+            challenge,
+            state,
+        )
+    except Exception:  # noqa: BLE001 — diagnostics must never break a login
+        logger.info("careem[%s]: state unavailable", step)
+
+
 async def _careem_challenge_ui_present(page) -> bool:
     probe = await _careem_eval(page, _CAREEM_CHALLENGE_PROBE_JS)
     body = await _careem_page_body(page)
@@ -1427,7 +1519,7 @@ async def _careem_challenge_ui_present(page) -> bool:
 
 async def _careem_challenge_cleared(page) -> bool:
     """True when the v2 wall is gone: authed, a real token, or no challenge UI."""
-    if await _careem_is_authenticated(page):
+    if await _careem_is_authenticated(page) or await _careem_otp_step_visible(page):
         return True
     probe = await _careem_eval(page, _CAREEM_TOKEN_PROBE_JS)
     if _careem_token_is_present(probe if isinstance(probe, dict) else None):
@@ -1737,21 +1829,16 @@ async def _careem_email_form_still_up(page) -> bool:
 
 async def _careem_post_email_outcome(page) -> str:
     """'otp' | 'challenge' | 'score_fail' | 'authed' | 'unknown' — poll, don't spin."""
-    otp_loc = page.locator(
-        "input[autocomplete='one-time-code'], input[inputmode='numeric'], "
-        "input[type='tel'], input[type='number'], input[type='text']"
-    ).first
     for _ in range(8):
         await page.wait_for_timeout(2_000)
         if await _careem_is_authenticated(page):
             return "authed"
+        # The code screen first: a leftover challenge frame must not send a
+        # login that already reached it back to the email step.
+        if await _careem_otp_step_visible(page):
+            return "otp"
         if await _careem_challenge_ui_present(page):
             return "challenge"
-        try:
-            if await otp_loc.is_visible(timeout=400):
-                return "otp"
-        except Exception:  # noqa: BLE001
-            pass
         body = await _careem_page_body(page)
         if _careem_looks_like_score_failure(body) and await _careem_email_form_still_up(
             page

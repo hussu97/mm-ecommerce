@@ -522,3 +522,58 @@ def test_score_retry_reloads_the_email_step_once_not_a_tight_loop():
     assert "page.reload" in email
     otp = src.split("Verification-code step")[1].split("Password step")[0]
     assert "page.reload" not in otp
+
+
+# ── 2026-12-09: a hidden leftover bframe is not a challenge ──────────────────
+
+#: What the worker's own dump showed on the verification-code screen: the v2
+#: puzzle frame still in the DOM, measured hidden, the code box on screen.
+_HIDDEN_BFRAME_PROBE = {
+    "v2": False,
+    "checkbox": False,
+    "iframes": [
+        {
+            "id": "",
+            "src": "https://www.google.com/recaptcha/api2/bframe?k=6LfWW10q",
+            "title": "recaptcha challenge expires in two minutes",
+            "visible": False,
+        }
+    ],
+}
+
+
+def test_hidden_bframe_on_the_code_screen_is_not_a_challenge():
+    body = "enter verification code\nverification code was sent to x@y.com"
+    assert not L._careem_challenge_ui_from(_HIDDEN_BFRAME_PROBE, body)
+
+
+def test_a_visible_bframe_is_still_a_challenge():
+    probe = {
+        **_HIDDEN_BFRAME_PROBE,
+        "iframes": [{**_HIDDEN_BFRAME_PROBE["iframes"][0], "visible": True}],
+    }
+    assert L._careem_challenge_ui_from(probe, "")
+
+
+def test_probe_js_measures_visibility_and_counts_the_v2_checkbox():
+    js = L._CAREEM_CHALLENGE_PROBE_JS
+    assert "getBoundingClientRect" in js and "visibility" in js
+    assert "f.visible &&" in js
+    assert "size=normal" in js
+
+
+def test_login_careem_never_reloads_away_a_sent_code():
+    """The code screen beats every challenge/score signal, in all three places
+    the flow used to send a login back to the email step."""
+    src = inspect.getsource(L.login_careem)
+    assert 'score_fail overridden' in src
+    assert 'challenge reported but the code screen is up' in src
+    outcome = inspect.getsource(L._careem_post_email_outcome)
+    assert outcome.index("_careem_otp_step_visible") < outcome.index(
+        "_careem_challenge_ui_present"
+    )
+    assert "_careem_otp_step_visible" in inspect.getsource(L._careem_challenge_cleared)
+
+
+def test_otp_selector_matches_the_current_code_box():
+    assert "input[name='otp_code']" in L._CAREEM_OTP_INPUT

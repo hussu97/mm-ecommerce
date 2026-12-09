@@ -241,9 +241,11 @@ def test_the_otp_locator_matches_a_numeric_code_box_not_only_type_text():
 
     src = inspect.getsource(L.login_careem)
     otp_step = src.split("Verification-code step")[1].split("Password step")[0]
-    assert "otp_input = page.locator(" in otp_step
+    # The selector moved to `_CAREEM_OTP_INPUT` (shared with the outcome
+    # poll) on 2026-12-09; the variants it must cover are unchanged.
+    assert "otp_input = page.locator(_CAREEM_OTP_INPUT)" in otp_step
     for token in ("one-time-code", "inputmode='numeric'", "type='tel'"):
-        assert token in otp_step, f"OTP locator must also match {token}"
+        assert token in L._CAREEM_OTP_INPUT, f"OTP locator must also match {token}"
     assert ".first" in otp_step, "strict-mode guard on the OTP locator"
 
 
