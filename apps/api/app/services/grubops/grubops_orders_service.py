@@ -69,7 +69,7 @@ __all__ = [
     "is_enabled",
     "ingest",
     "LIVE_STATUSES",
-    "POLLED_STATUSES",
+    "ENDED_STATUSES",
     "sweep_auto_close",
     "sweep_open_orders",
 ]
@@ -586,11 +586,14 @@ def _placed_at(info: dict) -> datetime | None:
 #: reason can be read off the event's own description when the header omits it.
 _CANCEL_STATUSES = {"OrderCanceled", "OrderRejected", "OrderFailed"}
 
-#: What the sweep asks GrubOps for: the live ladder AND the endings. An order
-#: GrubTech rejects on arrival (an option it holds out of stock, 2026-12-09
-#: Barsha Keeta 6087843699464432) is never live, so a live-only listing never
-#: saw it and nobody at the shop knew a customer had been turned away.
-POLLED_STATUSES: list[str] = [*LIVE_STATUSES, *sorted(_CANCEL_STATUSES)]
+#: The endings the sweep asks GrubOps for in a SECOND listing. `LIVE_STATUSES`
+#: has always named them, but `getOrderSummaryList` silently drops ended orders
+#: when they are asked for alongside live ones (verified in prod 2026-12-09: the
+#: mixed call answered the 54 live orders and not one rejection; asked on their
+#: own, the rejections come back). So an order GrubTech rejected on arrival —
+#: Barsha Keeta 6087843699464432, an option it held out of stock — never reached
+#: MM, and nobody at the shop knew a customer had been turned away.
+ENDED_STATUSES: list[str] = sorted(_CANCEL_STATUSES)
 
 #: A rejection is worth telling the counter about while it can still act on it
 #: (restock, put the item back on). The first sweep after this shipped filed

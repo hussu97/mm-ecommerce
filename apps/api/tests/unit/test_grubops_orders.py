@@ -1492,13 +1492,38 @@ async def test_reverse_maps_resolves_foodics_minted_external_id():
 
 def test_the_sweep_polls_rejections_as_well_as_live_orders():
     """Barsha Keeta 6087843699464432 was rejected on arrival (an option held out
-    of stock) and, never being live, never reached MM. The poll now asks for the
-    endings too, and each still maps to an MM status."""
-    polled = loop.grubops_orders_service.POLLED_STATUSES
-    assert set(g.LIVE_STATUSES) <= set(polled)
-    assert {"OrderRejected", "OrderCanceled", "OrderFailed"} <= set(polled)
-    for status in polled:
+    of stock) and never reached MM: the mixed listing asked for its status but
+    GrubOps does not return ended orders there. The endings are polled in their
+    own listing, and each still maps to an MM status."""
+    ended = loop.grubops_orders_service.ENDED_STATUSES
+    assert set(ended) == {"OrderRejected", "OrderCanceled", "OrderFailed"}
+    for status in [*g.LIVE_STATUSES, *ended]:
         assert status in g._STATUS_TO_MM
+
+
+@pytest.mark.asyncio
+async def test_ended_orders_come_from_their_own_listing_without_duplicates():
+    """GrubOps drops ended statuses from a mixed-status listing, so they are a
+    second call; an order both listings return is kept once."""
+    calls = []
+
+    async def fake_list(*, statuses):
+        calls.append(list(statuses))
+        return [{"orderId": 1}, {"orderId": 2}]
+
+    with patch.object(loop.provider, "list_orders", fake_list):
+        got = await loop._ended_summaries({"1"})
+    assert calls == [loop.grubops_orders_service.ENDED_STATUSES]
+    assert got == [{"orderId": 2}]
+
+
+@pytest.mark.asyncio
+async def test_an_ended_listing_failure_costs_nothing_else():
+    async def boom(*, statuses):
+        raise loop.GrubOpsError("down")
+
+    with patch.object(loop.provider, "list_orders", boom):
+        assert await loop._ended_summaries(set()) == []
 
 
 def _rejected_info(created_at=None):

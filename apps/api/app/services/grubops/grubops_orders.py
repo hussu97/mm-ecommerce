@@ -193,6 +193,21 @@ async def _ingest_one(db, summary: dict, order_map: GrubOpsOrderMap) -> bool:
     return True
 
 
+async def _ended_summaries(listed: set[str]) -> list[dict]:
+    """Orders GrubOps has already ended (rejected, cancelled, failed), from their
+    own listing — the mixed-status call drops them (`ENDED_STATUSES`). Those the
+    live listing also returned are left out. Best-effort: a failure here costs
+    only the rejected-order record, never the live orders."""
+    try:
+        ended = await provider.list_orders(
+            statuses=grubops_orders_service.ENDED_STATUSES
+        )
+    except GrubOpsError:
+        logger.exception("GrubOps: could not list ended orders")
+        return []
+    return [s for s in ended if str(s.get("orderId")) not in listed]
+
+
 async def sweep_once() -> int:
     """
     One poll of GrubOps. Returns how many orders were created or advanced.
@@ -214,7 +229,7 @@ async def sweep_once() -> int:
         # with only that one connection held.
         try:
             summaries = await provider.list_orders(
-                statuses=grubops_orders_service.POLLED_STATUSES
+                statuses=grubops_orders_service.LIVE_STATUSES
             )
         except GrubOpsError:
             # A listing failure does not skip the auto-close below: closing a
@@ -223,6 +238,9 @@ async def sweep_once() -> int:
             # is briefly unreachable.
             logger.exception("GrubOps: could not list orders")
             summaries = []
+        summaries = summaries + await _ended_summaries(
+            {str(s.get("orderId")) for s in summaries}
+        )
 
         touched = 0
         seen_ids: set[str] = set()
