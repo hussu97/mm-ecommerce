@@ -164,13 +164,17 @@ async def live_talabat(lo: date, hi: date) -> dict:
         return {"error": "session not live"}
     entity = provider._global_entity_id(session)
     async with SchedulerSessionFactory() as db:
+        # Active mappings only. Talabat rejects the whole ListOrders call as
+        # FORBIDDEN if one vendor is outside this login's access, and a retired
+        # outlet (on another brand) is exactly that.
         vendors = sorted(
             {
                 v
                 for v in (
                     await db.scalars(
                         select(AggregatorBranchMap.external_outlet_id).where(
-                            AggregatorBranchMap.channel == "talabat"
+                            AggregatorBranchMap.channel == "talabat",
+                            AggregatorBranchMap.is_active.is_(True),
                         )
                     )
                 ).all()
