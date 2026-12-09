@@ -593,6 +593,9 @@ async def test_careem_orders_url_uses_the_session_city_id(monkeypatch):
     async def fake_request_json(self, session, method, url, **kwargs):
         if url.endswith("/user/scope"):
             return _SCOPE
+        if url.endswith("/billingEntries/list"):
+            # The billing gap fill (rolling-window recovery) is not city-scoped.
+            return {"billingEntries": [], "paginationInfo": {"totalRecords": 0}}
         seen_urls.append(url)
         return {"orders": []}
 
