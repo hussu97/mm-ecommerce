@@ -2867,8 +2867,20 @@
         "type": "object"
       },
       "ApplyCouponRequest": {
-        "description": "`PUT /pos/orders/{id}/coupon` \u2014 the coupon-mode promotion to select.",
+        "description": "`PUT /pos/orders/{id}/coupon` \u2014 the coupon-mode promotion to select.\n\n`employee_code` is required for an `employee` coupon and ignored for any\nother; it is trimmed and lowercased server-side.",
         "properties": {
+          "employee_code": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Employee Code"
+          },
           "promotion_id": {
             "format": "uuid",
             "title": "Promotion Id",
@@ -3061,7 +3073,7 @@
         "type": "object"
       },
       "AvailablePromotionResponse": {
-        "description": "A counter promotion as the register lists it for one branch.\n\n`mode` is how it runs there: `coupon` ones are the chips the cashier taps,\nthe `auto` one is applied by itself (the register may label it).\n`is_live_now` is the schedule (dates, weekday, time window) in the shop's\ntime zone at the moment of the request; min spend is left to the check,\nvia `trigger_value`.",
+        "description": "A counter promotion as the register lists it for one branch.\n\n`mode` is how it runs there: `coupon` ones are the chips the cashier taps,\nthe `auto` one is applied by itself (the register may label it), and an\n`employee` one is a chip that asks for a staff member's employee code\n(`POST /pos/promotions/employee-code`) before it is selected.\n`is_live_now` is the schedule (dates, weekday, time window) in the shop's\ntime zone at the moment of the request; min spend is left to the check,\nvia `trigger_value`.",
         "properties": {
           "category_ids": {
             "items": {
@@ -3070,6 +3082,17 @@
             },
             "title": "Category Ids",
             "type": "array"
+          },
+          "employee_code_monthly_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Employee Code Monthly Limit"
           },
           "id": {
             "format": "uuid",
@@ -3080,10 +3103,23 @@
             "title": "Is Live Now",
             "type": "boolean"
           },
+          "max_discount_amount": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Discount Amount"
+          },
           "mode": {
             "enum": [
               "coupon",
-              "auto"
+              "auto",
+              "employee"
             ],
             "title": "Mode",
             "type": "string"
@@ -6036,7 +6072,7 @@
         "type": "object"
       },
       "BundlePromotion": {
-        "description": "A counter promotion that runs at this branch. `promotion_rules` in full:\n\n* applies only if `is_active`, the reward is `percentage_off_order` or\n  `fixed_off_order`, `trigger` is `spend`, `sources` is non-empty and\n  contains `cashier`, `branch_ids` is empty or contains the branch,\n  `order_types` is empty or contains `pickup`;\n* inside its window at the sale's local clock (bundle `timezone`):\n  `from_date <= date <= to_date` (null = open), `weekdays[date.weekday()]`\n  (index 0 = Monday), and minutes-of-day `m = hour*60 + minute` within\n  `[from_time, to_time]` \u2014 or, when `from_time > to_time`, `m >= from_time\n  or m <= to_time` (crosses midnight; the weekday is the calendar day of the\n  sale, not the day the window opened);\n* spend (\u03a3 (base_price + options_price) \u00d7 billable qty over non-void lines)\n  `>= trigger_value`.\n\nOne promotion per order: a selected coupon (`mode == coupon`) that is\neligible wins; otherwise the eligible `auto` promotion with the lowest\n`rank`. An ineligible selected coupon falls back to auto.\n\n`reward_value` is a percent for `percentage_off_order` (`\"15.0000\"` =\n15%; the fraction used is `reward_value/100` rounded half-up to 4 dp) and\nAED for `fixed_off_order`. With `category_ids`, the discount is applied to\neach billable line whose product's category is listed (a fixed reward takes\nthe full fixed amount off *each* such line); without, it is one order-level\ndiscount spread pro rata across taxable lines.",
+        "description": "A counter promotion that runs at this branch. `promotion_rules` in full:\n\n* applies only if `is_active`, the reward is `percentage_off_order` or\n  `fixed_off_order`, `trigger` is `spend`, `sources` is non-empty and\n  contains `cashier`, `branch_ids` is empty or contains the branch,\n  `order_types` is empty or contains `pickup`;\n* inside its window at the sale's local clock (bundle `timezone`):\n  `from_date <= date <= to_date` (null = open), `weekdays[date.weekday()]`\n  (index 0 = Monday), and minutes-of-day `m = hour*60 + minute` within\n  `[from_time, to_time]` \u2014 or, when `from_time > to_time`, `m >= from_time\n  or m <= to_time` (crosses midnight; the weekday is the calendar day of the\n  sale, not the day the window opened);\n* spend (\u03a3 (base_price + options_price) \u00d7 billable qty over non-void lines)\n  `>= trigger_value`.\n\nOne promotion per order: a selected coupon (`mode == coupon`) that is\neligible wins; otherwise the eligible `auto` promotion with the lowest\n`rank`. An ineligible selected coupon falls back to auto.\n\n`mode == employee` is a coupon that needs a staff member's employee code:\nthe register checks the code with `POST /pos/promotions/employee-code`\nbefore selecting it, sends it with the sale (`employee_code`), and it is\neligible only with that code on the check. A register that does not know\nthe mode must not offer or apply it.\n\n`max_discount_amount` (AED, null = none) caps a `percentage_off_order`\nreward taken as one order-level discount: the order discount is\n`min(round2(base \u00d7 fraction), max_discount_amount, base)`.\n\n`reward_value` is a percent for `percentage_off_order` (`\"15.0000\"` =\n15%; the fraction used is `reward_value/100` rounded half-up to 4 dp) and\nAED for `fixed_off_order`. With `category_ids`, the discount is applied to\neach billable line whose product's category is listed (a fixed reward takes\nthe full fixed amount off *each* such line); without, it is one order-level\ndiscount spread pro rata across taxable lines.",
         "properties": {
           "branch_ids": {
             "default": [],
@@ -6083,10 +6119,22 @@
             "title": "Is Active",
             "type": "boolean"
           },
+          "max_discount_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Discount Amount"
+          },
           "mode": {
             "enum": [
               "auto",
-              "coupon"
+              "coupon",
+              "employee"
             ],
             "title": "Mode",
             "type": "string"
@@ -9245,6 +9293,18 @@
             ],
             "title": "Display Number"
           },
+          "employee_code": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Employee Code"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -9918,6 +9978,18 @@
             "minLength": 3,
             "title": "Display Number",
             "type": "string"
+          },
+          "employee_code": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Employee Code"
           },
           "engine_version": {
             "minimum": 1.0,
@@ -14771,6 +14843,87 @@
           "label"
         ],
         "title": "EmailTemplateOption",
+        "type": "object"
+      },
+      "EmployeeCodeCheckRequest": {
+        "description": "`POST /pos/promotions/employee-code` \u2014 a code the cashier typed, for an\nemployee coupon. Normalised server-side (trimmed, lowercased, no spaces).",
+        "properties": {
+          "branch_id": {
+            "format": "uuid",
+            "title": "Branch Id",
+            "type": "string"
+          },
+          "code": {
+            "maxLength": 80,
+            "title": "Code",
+            "type": "string"
+          },
+          "promotion_id": {
+            "format": "uuid",
+            "title": "Promotion Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "promotion_id",
+          "branch_id",
+          "code"
+        ],
+        "title": "EmployeeCodeCheckRequest",
+        "type": "object"
+      },
+      "EmployeeCodeCheckResponse": {
+        "description": "A code that checked out: whose it is and what is left of its month.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "monthly_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monthly Limit"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "remaining": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining"
+          },
+          "used_this_month": {
+            "title": "Used This Month",
+            "type": "integer"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "user_id",
+          "name",
+          "used_this_month",
+          "monthly_limit",
+          "remaining"
+        ],
+        "title": "EmployeeCodeCheckResponse",
         "type": "object"
       },
       "EmployeeCreate": {
@@ -30608,6 +30761,18 @@
             ],
             "title": "Driver Phone"
           },
+          "employee_code_user_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Employee Code User Id"
+          },
           "external_reference": {
             "anyOf": [
               {
@@ -34480,6 +34645,18 @@
             "title": "Coupon Branch Ids",
             "type": "array"
           },
+          "employee_code_monthly_limit": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Employee Code Monthly Limit"
+          },
           "from_date": {
             "anyOf": [
               {
@@ -34539,6 +34716,22 @@
             "title": "Is Wed",
             "type": "boolean"
           },
+          "max_discount_amount": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,10}|(?=[\\d.]{1,13}0*$)\\d{0,10}\\.\\d{0,2}0*$)",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Discount Amount"
+          },
           "max_uses_per_order": {
             "default": 1,
             "maximum": 100.0,
@@ -34581,6 +34774,11 @@
             "minimum": 0.0,
             "title": "Priority",
             "type": "integer"
+          },
+          "requires_employee_code": {
+            "default": false,
+            "title": "Requires Employee Code",
+            "type": "boolean"
           },
           "reward": {
             "enum": [
@@ -34773,6 +34971,17 @@
             ],
             "title": "Deleted At"
           },
+          "employee_code_monthly_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Employee Code Monthly Limit"
+          },
           "from_date": {
             "anyOf": [
               {
@@ -34826,6 +35035,18 @@
             "title": "Is Wed",
             "type": "boolean"
           },
+          "max_discount_amount": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Discount Amount"
+          },
           "max_uses_per_order": {
             "title": "Max Uses Per Order",
             "type": "integer"
@@ -34844,6 +35065,11 @@
           "priority": {
             "title": "Priority",
             "type": "integer"
+          },
+          "requires_employee_code": {
+            "default": false,
+            "title": "Requires Employee Code",
+            "type": "boolean"
           },
           "reward": {
             "title": "Reward",
@@ -35032,6 +35258,18 @@
             ],
             "title": "Coupon Branch Ids"
           },
+          "employee_code_monthly_limit": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Employee Code Monthly Limit"
+          },
           "from_date": {
             "anyOf": [
               {
@@ -35145,6 +35383,22 @@
             ],
             "title": "Is Wed"
           },
+          "max_discount_amount": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,10}|(?=[\\d.]{1,13}0*$)\\d{0,10}\\.\\d{0,2}0*$)",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Discount Amount"
+          },
           "max_uses_per_order": {
             "anyOf": [
               {
@@ -35201,6 +35455,17 @@
               }
             ],
             "title": "Priority"
+          },
+          "requires_employee_code": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requires Employee Code"
           },
           "reward": {
             "anyOf": [
@@ -40909,6 +41174,17 @@
           "email": {
             "title": "Email",
             "type": "string"
+          },
+          "employee_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Employee Code"
           },
           "has_pin": {
             "default": false,
@@ -74770,7 +75046,7 @@
         ]
       },
       "put": {
-        "description": "Select a coupon-mode promotion on the check (replacing any other) and\nre-price. 422 unless it runs as a coupon at the order's branch; 409 unless\nthe order is an open counter check.",
+        "description": "Select a coupon-mode promotion on the check (replacing any other) and\nre-price. 422 unless it runs as a coupon at the order's branch (an\n`employee` coupon also needs a valid `employee_code`); 409 unless the order\nis an open counter check.",
         "operationId": "apply_coupon_api_v1_pos_orders__order_id__coupon_put",
         "parameters": [
           {
@@ -75911,6 +76187,53 @@
           }
         ],
         "summary": "Available Promotions",
+        "tags": [
+          "POS Promotions"
+        ]
+      }
+    },
+    "/api/v1/pos/promotions/employee-code": {
+      "post": {
+        "description": "Check a staff member's employee code for an employee coupon before the\nregister selects it: 422, in words the cashier can read out, if the code\nis unknown, its owner is inactive, or this month's uses are spent.\n\nThe register asks this whether it prices the check itself (local-first)\nor not; the code is checked again when the coupon is set\n(`PUT /pos/orders/{id}/coupon`) or the sale is synced, and on every\nre-price.",
+        "operationId": "check_employee_code_api_v1_pos_promotions_employee_code_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmployeeCodeCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmployeeCodeCheckResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Check Employee Code",
         "tags": [
           "POS Promotions"
         ]

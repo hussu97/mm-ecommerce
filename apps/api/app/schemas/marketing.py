@@ -70,6 +70,50 @@ def check_branch_modes(
         )
 
 
+def check_employee_fields(
+    *,
+    max_discount_amount: Decimal | None,
+    requires_employee_code: bool | None,
+    employee_code_monthly_limit: int | None,
+    reward: str | None,
+    category_ids: list[uuid.UUID] | None,
+    auto_branch_ids: list[uuid.UUID] | None,
+) -> None:
+    """The rules the cap and the employee-code fields must satisfy. Raises
+    `ValueError`; called like `check_branch_modes` (None = not known here).
+
+    * A cap only on an employee coupon. The register engine gates the cap by
+      that mode (see `counter_pricing`'s docstring): a cap on an auto or plain
+      coupon would reach register builds that do not implement it.
+    * A cap only on a percentage reward taken off the whole check — a fixed
+      reward is its own ceiling, and a category-scoped discount has no single
+      line to cap.
+    * An employee coupon is a coupon: it cannot run automatically anywhere, as
+      nobody would be there to type the code.
+    * A monthly limit counts uses of a code, so it needs one.
+    """
+    if requires_employee_code is False:
+        if max_discount_amount is not None:
+            raise ValueError(
+                "A maximum discount is only supported on an employee-code coupon"
+            )
+        if employee_code_monthly_limit is not None:
+            raise ValueError("A monthly limit per code needs requires_employee_code")
+    if requires_employee_code and auto_branch_ids:
+        raise ValueError(
+            "An employee-code promotion is a coupon; it cannot apply "
+            "automatically at any branch"
+        )
+    if max_discount_amount is not None:
+        if reward is not None and reward != "percentage_off_order":
+            raise ValueError("A maximum discount needs a percentage_off_order reward")
+        if category_ids:
+            raise ValueError(
+                "A maximum discount needs the discount to cover the whole "
+                "check (no category_ids)"
+            )
+
+
 class ORMModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -127,6 +171,16 @@ class PromotionCreate(ScheduleFields):
     #: Branches where it is a one-tap coupon at the till. Empty = nowhere.
     #: Disjoint from `auto_branch_ids`.
     coupon_branch_ids: list[uuid.UUID] = Field(default_factory=list)
+    #: The most a percentage reward takes off one check (AED). Null = uncapped.
+    #: Employee-code coupons only, with no `category_ids`.
+    max_discount_amount: Decimal | None = Field(
+        None, gt=0, max_digits=12, decimal_places=2
+    )
+    #: A coupon that applies only with a staff member's employee code.
+    requires_employee_code: bool = False
+    #: Completed checks one code may discount per calendar month. Null =
+    #: unlimited. Employee-code coupons only.
+    employee_code_monthly_limit: int | None = Field(None, ge=1)
     is_active: bool = True
 
     @model_validator(mode="after")
@@ -137,6 +191,14 @@ class PromotionCreate(ScheduleFields):
             reward=self.reward,
             trigger=self.trigger,
             sources=self.sources,
+        )
+        check_employee_fields(
+            max_discount_amount=self.max_discount_amount,
+            requires_employee_code=self.requires_employee_code,
+            employee_code_monthly_limit=self.employee_code_monthly_limit,
+            reward=self.reward,
+            category_ids=self.category_ids,
+            auto_branch_ids=self.auto_branch_ids,
         )
         return self
 
@@ -185,6 +247,13 @@ class PromotionUpdate(BaseModel):
     auto_apply: bool | None = None
     auto_branch_ids: list[uuid.UUID] | None = None
     coupon_branch_ids: list[uuid.UUID] | None = None
+    #: Send `null` to uncap; leave it out to keep it.
+    max_discount_amount: Decimal | None = Field(
+        None, gt=0, max_digits=12, decimal_places=2
+    )
+    requires_employee_code: bool | None = None
+    #: Send `null` for unlimited; leave it out to keep it.
+    employee_code_monthly_limit: int | None = Field(None, ge=1)
     from_date: date | None = None
     to_date: date | None = None
     from_time: int | None = Field(None, ge=0, le=1439)
@@ -256,6 +325,9 @@ class PromotionResponse(ORMModel):
     auto_apply: bool
     auto_branch_ids: list[uuid.UUID] = Field(default_factory=list)
     coupon_branch_ids: list[uuid.UUID] = Field(default_factory=list)
+    max_discount_amount: Decimal | None = None
+    requires_employee_code: bool = False
+    employee_code_monthly_limit: int | None = None
     from_date: date | None
     to_date: date | None
     from_time: int
@@ -292,7 +364,9 @@ class AvailablePromotionResponse(BaseModel):
     """A counter promotion as the register lists it for one branch.
 
     `mode` is how it runs there: `coupon` ones are the chips the cashier taps,
-    the `auto` one is applied by itself (the register may label it).
+    the `auto` one is applied by itself (the register may label it), and an
+    `employee` one is a chip that asks for a staff member's employee code
+    (`POST /pos/promotions/employee-code`) before it is selected.
     `is_live_now` is the schedule (dates, weekday, time window) in the shop's
     time zone at the moment of the request; min spend is left to the check,
     via `trigger_value`.
@@ -307,5 +381,33 @@ class AvailablePromotionResponse(BaseModel):
     trigger_value: Decimal
     #: Categories it is confined to; empty = the whole order.
     category_ids: list[uuid.UUID]
-    mode: Literal["coupon", "auto"]
+    mode: Literal["coupon", "auto", "employee"]
     is_live_now: bool
+    #: The most it takes off one check (AED); null = uncapped.
+    max_discount_amount: Decimal | None = None
+    #: Uses per employee code per calendar month; null = unlimited.
+    employee_code_monthly_limit: int | None = None
+
+
+class EmployeeCodeCheckRequest(BaseModel):
+    """`POST /pos/promotions/employee-code` — a code the cashier typed, for an
+    employee coupon. Normalised server-side (trimmed, lowercased, no spaces)."""
+
+    promotion_id: uuid.UUID
+    branch_id: uuid.UUID
+    code: str = Field(max_length=80)
+
+
+class EmployeeCodeCheckResponse(BaseModel):
+    """A code that checked out: whose it is and what is left of its month."""
+
+    #: The normalised code, as the register should send it on.
+    code: str
+    user_id: uuid.UUID
+    #: The staff member's name, for the chip ("Employee 20% · Adar").
+    name: str
+    used_this_month: int
+    #: Null = unlimited.
+    monthly_limit: int | None
+    #: Null = unlimited.
+    remaining: int | None

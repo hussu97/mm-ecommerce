@@ -262,21 +262,9 @@ export interface Role {
   deleted_at: string | null;
 }
 
-export interface Staff {
-  id: string;
-  email: string;
-  display_name: string | null;
-  staff_number: string | null;
-  phone: string | null;
-  role_id: string | null;
-  role_name: string | null;
-  branch_ids: string[];
-  is_active: boolean;
-  is_admin: boolean;
-  is_staff: boolean;
-  is_driver: boolean;
-  has_pin: boolean;
-}
+/** A staff account, as `/staff` serves it — the generated contract. */
+export type Staff = Schemas['StaffResponse'];
+
 
 // ─── Devices ──────────────────────────────────────────────────────────────────
 

@@ -204,6 +204,7 @@ async def device_sale(
     attestation: str | None = "auto",
     state: str = "closed",
     fire_kitchen: bool = True,
+    employee_code: str | None = None,
 ) -> CounterSaleRequest:
     """What the register would sync for a check of `lines` (`(product, qty)`)."""
     device = await db.get(Device, world.device_id)
@@ -224,7 +225,15 @@ async def device_sale(
         )
         for pid, qty in lines
     ]
-    pricing = cp.price_check(ctx, check, closed - timedelta(minutes=1), coupon_id)
+    # The register prices an employee coupon only once the server said the
+    # code is good (`POST /pos/promotions/employee-code`).
+    pricing = cp.price_check(
+        ctx,
+        check,
+        closed - timedelta(minutes=1),
+        coupon_id,
+        employee_code_ok=employee_code is not None,
+    )
     wire = cp.pricing_to_wire(pricing)
     by_id = {line["id"]: line for line in wire["lines"]}
     total = Decimal(wire["total"])
@@ -261,6 +270,7 @@ async def device_sale(
         "engine_version": cp.ENGINE_VERSION,
         "state": state,
         "coupon_promotion_id": str(coupon_id) if coupon_id else None,
+        "employee_code": employee_code,
         "lines": [
             {
                 "id": str(line.id),

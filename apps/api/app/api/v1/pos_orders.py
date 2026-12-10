@@ -558,11 +558,15 @@ async def apply_coupon(
     _: User = Depends(require("pos.promotions.apply")),
 ):
     """Select a coupon-mode promotion on the check (replacing any other) and
-    re-price. 422 unless it runs as a coupon at the order's branch; 409 unless
-    the order is an open counter check."""
+    re-price. 422 unless it runs as a coupon at the order's branch (an
+    `employee` coupon also needs a valid `employee_code`); 409 unless the order
+    is an open counter check."""
     order = await _load(db, order_id)
     order = await pos_order_service.set_coupon(
-        db, order=order, promotion_id=data.promotion_id
+        db,
+        order=order,
+        promotion_id=data.promotion_id,
+        employee_code=data.employee_code,
     )
     return _serialise(order)
 

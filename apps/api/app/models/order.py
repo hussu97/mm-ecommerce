@@ -172,6 +172,13 @@ class Order(Base, UUIDMixin, TimestampMixin):
         status_vocabulary("orders", "source", OrderSourceEnum),
         # Migration 294: every date-bucketed report reads this (see the column).
         Index("ix_orders_reporting_at", "reporting_at"),
+        # Migration 335: an employee code's monthly usage count.
+        Index(
+            "ix_orders_employee_code_user",
+            "employee_code_user_id",
+            "business_date",
+            postgresql_where=text("employee_code_user_id IS NOT NULL"),
+        ),
     )
 
     #: `reporting_at` is computed by Postgres and changes whenever `source`,
@@ -698,6 +705,15 @@ class Order(Base, UUIDMixin, TimestampMixin):
     applied_coupon_promotion_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("promotions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    #: The staff member whose employee code the cashier entered for a coupon
+    #: that requires one (`Promotion.requires_employee_code`). What the
+    #: monthly limit counts and the discount is attributed to. Cleared with
+    #: the coupon.
+    employee_code_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
 

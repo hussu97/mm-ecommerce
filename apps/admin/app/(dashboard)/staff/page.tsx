@@ -29,7 +29,7 @@ export default function StaffTab() {
       create={(d) => staffApi.create(d)}
       update={(id, d) => staffApi.update(id, d)}
       remove={(id) => staffApi.deactivate(id)}
-      searchKeys={['email', 'display_name', 'staff_number']}
+      searchKeys={['email', 'display_name', 'staff_number', 'employee_code']}
       paginated
       defaults={{ is_active: true, is_admin: false, is_driver: false }}
       emptyMessage="No staff yet. Add your first cashier."
@@ -37,6 +37,15 @@ export default function StaffTab() {
         { header: 'Name', priority: 'primary', sortable: true, sortAccessor: (s) => s.display_name ?? s.email, render: (s) => <span className="font-medium">{s.display_name ?? s.email}</span> },
         { header: 'Email', priority: 'secondary', sortable: true, sortAccessor: (s) => s.email, render: (s) => <span className="text-xs text-gray-500">{s.email}</span> },
         { header: 'Staff no.', sortable: true, sortAccessor: (s) => s.staff_number ?? null, render: (s) => s.staff_number ?? '—' },
+        {
+          header: 'Employee code',
+          sortable: true,
+          sortAccessor: (s) => s.employee_code ?? null,
+          // Typed at the till for the employee discount. Issued once the
+          // account has a POS PIN.
+          render: (s) =>
+            s.employee_code ? <span className="font-mono text-xs">{s.employee_code}</span> : <span className="text-gray-400">—</span>,
+        },
         { header: 'Role', sortable: true, sortAccessor: (s) => s.role_name ?? null, render: (s) => s.role_name ?? <span className="text-gray-400">None</span> },
         {
           header: 'PIN',

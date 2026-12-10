@@ -54,7 +54,10 @@ function modeOf(autoIds: string[], couponIds: string[], branchId: string): Branc
 
 function discountLabel(p: Promotion): string {
   const value = Number(p.reward_value);
-  return p.reward === 'percentage_off_order' ? `${value}% off` : `${formatCurrency(value)} off`;
+  const base =
+    p.reward === 'percentage_off_order' ? `${value}% off` : `${formatCurrency(value)} off`;
+  const cap = p.max_discount_amount != null ? `, up to ${formatCurrency(Number(p.max_discount_amount))}` : '';
+  return `${base}${cap}`;
 }
 
 // ─── The form (create + edit) ─────────────────────────────────────────────────
@@ -68,6 +71,12 @@ interface FormState {
   autoIds: string[];
   couponIds: string[];
   categoryIds: string[];
+  /** A coupon that asks the cashier for a staff member's employee code. */
+  requiresCode: boolean;
+  /** Most it takes off one check (AED); blank = no cap. Employee coupons only. */
+  maxDiscount: string;
+  /** Uses per employee code per calendar month; blank = unlimited. */
+  monthlyLimit: string;
 }
 
 function formFrom(promo: Promotion | null): FormState {
@@ -81,6 +90,9 @@ function formFrom(promo: Promotion | null): FormState {
       autoIds: [],
       couponIds: [],
       categoryIds: [],
+      requiresCode: false,
+      maxDiscount: '',
+      monthlyLimit: '',
     };
   }
   return {
@@ -92,6 +104,9 @@ function formFrom(promo: Promotion | null): FormState {
     autoIds: promo.auto_branch_ids ?? [],
     couponIds: promo.coupon_branch_ids ?? [],
     categoryIds: promo.category_ids ?? [],
+    requiresCode: promo.requires_employee_code ?? false,
+    maxDiscount: promo.max_discount_amount != null ? String(Number(promo.max_discount_amount)) : '',
+    monthlyLimit: promo.employee_code_monthly_limit ? String(promo.employee_code_monthly_limit) : '',
   };
 }
 
@@ -149,6 +164,20 @@ function PromotionForm({
     if (limit && (!Number.isInteger(Number(limit)) || Number(limit) < 1)) {
       return setError('The usage limit is a whole number of orders, 1 or more — or blank for unlimited.');
     }
+    const perCode = form.requiresCode ? form.monthlyLimit.trim() : '';
+    if (perCode && (!Number.isInteger(Number(perCode)) || Number(perCode) < 1)) {
+      return setError('The monthly limit is a whole number of uses, 1 or more — or blank for unlimited.');
+    }
+    const cap = form.requiresCode && form.reward === 'percentage_off_order' ? form.maxDiscount.trim() : '';
+    if (cap && !(Number(cap) > 0)) {
+      return setError('The maximum discount is an amount above 0 — or blank for no cap.');
+    }
+    if (cap && form.categoryIds.length > 0) {
+      return setError('A maximum discount covers the whole order — clear the categories, or the cap.');
+    }
+    if (form.requiresCode && form.autoIds.length > 0) {
+      return setError('A promotion that needs an employee code can only run as a coupon.');
+    }
     const payload = {
       name: form.name.trim(),
       reward: form.reward,
@@ -160,6 +189,10 @@ function PromotionForm({
       auto_branch_ids: form.autoIds,
       coupon_branch_ids: form.couponIds,
       category_ids: form.categoryIds,
+      requires_employee_code: form.requiresCode,
+      // Explicit nulls, as for usage_limit: an edit can take either off.
+      max_discount_amount: cap ? Number(cap) : null,
+      employee_code_monthly_limit: perCode ? Number(perCode) : null,
     };
     setSaving(true);
     try {
@@ -234,6 +267,60 @@ function PromotionForm({
           />
         </div>
 
+        {/* Staff discount: a coupon that asks the cashier for an employee code. */}
+        <div className="pt-3 border-t border-gray-100 space-y-3">
+          <label className="flex items-start gap-2 text-sm font-body text-gray-700">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={form.requiresCode}
+              onChange={e => {
+                const on = e.target.checked;
+                setForm(f => ({
+                  ...f,
+                  requiresCode: on,
+                  // An employee coupon is never automatic: nobody types a code.
+                  couponIds: on ? [...f.couponIds, ...f.autoIds] : f.couponIds,
+                  autoIds: on ? [] : f.autoIds,
+                }));
+              }}
+            />
+            <span>
+              Needs an employee code
+              <span className="block text-[11px] text-gray-400">
+                The coupon asks the cashier for a staff member&rsquo;s personal code (shown on the
+                Staff page) and applies only if it is valid.
+              </span>
+            </span>
+          </label>
+          {form.requiresCode && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {isPercent && (
+                <Input
+                  label="Maximum discount (AED)"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder="No cap"
+                  helper="The most it takes off one check. Covers the whole order."
+                  value={form.maxDiscount}
+                  onChange={e => set('maxDiscount', e.target.value)}
+                />
+              )}
+              <Input
+                label="Uses per code per month"
+                type="number"
+                min="1"
+                step="1"
+                placeholder="Unlimited"
+                helper="Completed checks each staff member can use it on, per calendar month."
+                value={form.monthlyLimit}
+                onChange={e => set('monthlyLimit', e.target.value)}
+              />
+            </div>
+          )}
+        </div>
+
         {/* Per branch: off, applied by itself, or a one-tap coupon at the till. */}
         <div className="pt-3 border-t border-gray-100">
           <span className="block text-xs font-medium uppercase tracking-wider text-gray-600 mb-1">
@@ -257,12 +344,15 @@ function PromotionForm({
                       <div role="radiogroup" aria-label={`${branch.name} mode`} className="inline-flex">
                         {MODE_OPTIONS.map((opt, i) => {
                           const on = mode === opt.value;
+                          const blocked = form.requiresCode && opt.value === 'auto';
                           return (
                             <button
                               key={opt.value}
                               type="button"
                               role="radio"
                               aria-checked={on}
+                              disabled={blocked}
+                              title={blocked ? 'An employee-code promotion runs as a coupon only' : undefined}
                               onClick={() => setMode(branch.id, opt.value)}
                               className={cn(
                                 'border px-3 py-1 text-xs font-body transition-colors',
@@ -271,6 +361,7 @@ function PromotionForm({
                                 on
                                   ? 'relative border-primary bg-primary/5 text-primary'
                                   : 'border-gray-200 text-gray-600 hover:border-gray-300',
+                                blocked && 'opacity-40 cursor-not-allowed hover:border-gray-200',
                               )}
                             >
                               {opt.label}
@@ -458,6 +549,13 @@ export function CounterPromotions() {
           {Number(p.trigger_value) > 0 && (
             <span className="text-gray-400"> · min {formatCurrency(Number(p.trigger_value))}</span>
           )}
+          {p.requires_employee_code && (
+            <span className="text-gray-400">
+              {' '}
+              · employee code
+              {p.employee_code_monthly_limit ? `, ${p.employee_code_monthly_limit}/month each` : ''}
+            </span>
+          )}
         </span>
       ),
     },
@@ -467,7 +565,9 @@ export function CounterPromotions() {
       render: p => {
         const modes = [
           ...(p.auto_branch_ids ?? []).map(id => `${branchName(id) ?? 'Unknown'}: auto`),
-          ...(p.coupon_branch_ids ?? []).map(id => `${branchName(id) ?? 'Unknown'}: coupon`),
+          ...(p.coupon_branch_ids ?? []).map(
+            id => `${branchName(id) ?? 'Unknown'}: ${p.requires_employee_code ? 'employee coupon' : 'coupon'}`,
+          ),
         ];
         return modes.length ? (
           <span className="text-gray-600">{modes.join(' · ')}</span>

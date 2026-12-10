@@ -99,6 +99,7 @@ from app.services.pos import (
     business_day_service,
     counter_bundle_service,
     counter_pricing,
+    employee_code_service,
     pos_order_service,
     till_service,
 )
@@ -132,6 +133,7 @@ FLAG_OPEN_PRICE = "open_price"
 FLAG_WEIGHT = "weight"
 FLAG_UNKNOWN_KITCHEN_FLOW = "unknown_kitchen_flow"
 FLAG_UNKNOWN_COUPON = "unknown_coupon"
+FLAG_UNKNOWN_EMPLOYEE_CODE = "unknown_employee_code"
 FLAG_UNKNOWN_REASON = "unknown_reason"
 FLAG_INACTIVE_PAYMENT_METHOD = "inactive_payment_method"
 FLAG_CASHIER_NOT_TILL_OWNER = "cashier_not_till_owner"
@@ -1057,6 +1059,17 @@ async def ingest(
             order.applied_coupon_promotion_id = sale.coupon_promotion_id
         else:
             flags.append(FLAG_UNKNOWN_COUPON)
+    if sale.employee_code:
+        # Whose discount it is. Whether it still discounts this sale — owner
+        # active, month not spent elsewhere — is asked by the re-price below
+        # (`employee_code_service.order_code_ok`), like any server check.
+        holder = await employee_code_service.find(
+            db, employee_code_service.normalise(sale.employee_code)
+        )
+        if holder is not None:
+            order.employee_code_user_id = holder.id
+        else:
+            flags.append(FLAG_UNKNOWN_EMPLOYEE_CODE)
     order.config_bundle_hash = sale.bundle_hash
     order.priced_at = priced_at
     order.ingested_at = utcnow()
@@ -1394,7 +1407,10 @@ async def promote(
     order = await pos_order_service.get_order(db, order.id)
     if request.coupon_promotion_id is not None:
         order = await pos_order_service.set_coupon(
-            db, order=order, promotion_id=request.coupon_promotion_id
+            db,
+            order=order,
+            promotion_id=request.coupon_promotion_id,
+            employee_code=request.employee_code,
         )
     else:
         order = await pos_order_service.recalculate(db, order)

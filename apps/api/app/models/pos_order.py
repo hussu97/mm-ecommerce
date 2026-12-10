@@ -251,6 +251,10 @@ class OrderDiscount(Base, UUIDMixin, TimestampMixin):
     value: Mapped[Any] = mapped_column(
         Numeric(10, 4), nullable=False, server_default="0"
     )
+    #: The most a percentage discount may take, in AED (a promotion's
+    #: `max_discount_amount`). Null = uncapped. Kept on the row so a re-price
+    #: from the rows caps exactly as the engine did.
+    maximum_amount: Mapped[Any | None] = mapped_column(Numeric(12, 2), nullable=True)
     amount: Mapped[Any] = mapped_column(Numeric(12, 2), nullable=False)
     applied_by_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True

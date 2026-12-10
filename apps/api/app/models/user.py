@@ -4,7 +4,14 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -20,6 +27,14 @@ if TYPE_CHECKING:
 
 class User(Base, UUIDMixin, TimestampMixin):
     __tablename__ = "users"
+    __table_args__ = (
+        # Mirrored by migration 335 and `employee_code_service.CODE_PATTERN`.
+        CheckConstraint(
+            "employee_code IS NULL OR employee_code ~ '^[a-z]+[0-9]{3}$'",
+            name="ck_users_employee_code_format",
+        ),
+        UniqueConstraint("employee_code", name="uq_users_employee_code"),
+    )
 
     email: Mapped[str] = mapped_column(
         String(255), unique=True, nullable=False, index=True
@@ -63,6 +78,12 @@ class User(Base, UUIDMixin, TimestampMixin):
     staff_number: Mapped[str | None] = mapped_column(
         String(30), unique=True, nullable=True, index=True
     )
+    #: The staff member's personal discount code at the counter — first name
+    #: and three digits, lowercase (`adar977`). Unique; generated when the
+    #: account is created (`employee_code_service`). It is not a secret the
+    #: way the PIN is: it is typed in front of the customer and printed on
+    #: nothing, and all it unlocks is the staff discount, capped per month.
+    employee_code: Mapped[str | None] = mapped_column(String(40), nullable=True)
     # Hashed with the same password hasher — never store the PIN in clear text.
     pin_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     role_id: Mapped[uuid.UUID | None] = mapped_column(
