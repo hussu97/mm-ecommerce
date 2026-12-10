@@ -1,3 +1,62 @@
+# Employee discount codes (POS only) — 2026-12-10
+
+Ask: every staff member who signs in to the POS gets their own code (first
+name + 3 digits). At the register it is an opt-in chip in the coupon tray (like
+"Counter 15% Off" at Barsha); tapping it asks for the code, which can then be
+edited or removed. 20% off the whole check (all POS categories), capped at 30
+AED, 10 uses per code per calendar month. Input lowercased + trimmed. Create
+for everyone and share the list.
+
+Decisions (asked): the server checks every code (codes never reach an iPad;
+offline = can't apply); at an auto-15% branch the employee coupon replaces it;
+"everyone" = staff `users` with a POS PIN, not the HR `employees` table.
+
+## Design
+- ONE promotion row "Employee 20%" carries the discount (reward, cap, monthly
+  limit, branches); codes only identify the person. New promotion columns:
+  `max_discount_amount`, `requires_employee_code`, `employee_code_monthly_limit`.
+- `users.employee_code` (unique, CHECK `^[a-z]+[0-9]{3}$`), generated when a
+  staff member gets a PIN.
+- `orders.employee_code_user_id` — whose code the check used (usage counting,
+  reporting). `order_discounts.maximum_amount` — the cap, so a re-price from
+  the rows caps exactly as the engine did.
+- Wire mode `employee` (bundle + /pos/promotions/available): old register
+  builds ignore an unknown mode, so they can never apply it without a code,
+  and the server can ship before the app. Gated by mode, not ENGINE_VERSION.
+- Cap = `pos_pricing.DiscountInput.maximum_amount`. Whole-check percentage only;
+  API refuses a cap without `requires_employee_code` or with categories.
+- Code checked by `POST /pos/promotions/employee-code`, again on `PUT /coupon`
+  (server mode) and at ingest (local mode; unknown code → flagged mismatch).
+
+## API (mm-ecommerce)
+- [x] migration 335: columns + CHECKs, promotion row, codes for 8 PIN staff
+- [x] promotion_rules / counter_pricing: cap + `employee` mode; 11 new vectors
+- [x] auto_promotion_service: employee eligibility (code on order, monthly use)
+- [x] employee_code_service: normalise, generate, check, monthly usage
+- [x] endpoints: check; PUT coupon takes `employee_code`; ingest + promote carry it
+- [x] bundle + available list carry cap + mode
+- [x] staff create/update generates a code; admin staff table shows it;
+      promotion form fields (needs code, cap, uses/month)
+- [x] regenerate @mm/types; tests
+
+## Register (mm-pos)
+- [x] bundle/AvailablePromotion: cap, `employee` mode
+- [x] engine: cap in amountOn; choose accepts employee coupon; vectors re-pinned
+- [x] chip + code sheet (enter / edit / remove), both apps, local + server
+- [x] sale request, promote body + coupon body carry the code; tests
+
+## Review
+- API: full suite 5722 passed / 6 skipped; new integration tests (cap 200→170,
+  under-cap, inactive staff, monthly limit, bundle, synced sale verified,
+  unknown code flagged). Admin `tsc` + eslint clean.
+- Register: the pure engine + vector test (1389 vectors, incl. capped/employee)
+  compiled and passed with Swift 6.1 on Linux, as did the new chip/code rule
+  tests and the model/payload files. **Not verified here:** the SwiftUI sheet,
+  `RegisterModel` and `RegisterLocalFlowTests` (no SwiftUI/xcodebuild on
+  Linux) — run `swift test` and both `xcodebuild` targets on a Mac.
+- Old register builds: the employee chip is invisible until the new build
+  ships; nothing can apply the promotion without a code meanwhile.
+
 # Test suite: flakes + speed (pre-push, pr-check, deploy) — 2026-11-10
 
 ## Baseline (measured)

@@ -49,6 +49,8 @@ expected outputs as exact strings (they are canonical).
         "rounding_step": "0.25",            # cash rounding of the total; "0" = none
         "vat_registered": true,             # false ⇒ every line's tax rate → 0
         "coupon_id": "<uuid>" | null,       # the selected coupon chip
+        "employee_code_ok": true,           # optional, default false: the staff
+                                            # code on the check checked out
         "promotions": [<promotion>, …],     # bundle order (best first)
         "lines": [<line>, …]
       },
@@ -59,7 +61,9 @@ expected outputs as exact strings (they are canonical).
 taking these defaults: trigger "spend", trigger_value "0.00", category_ids [],
 branch_ids [], order_types [], is_active true, from_date null, to_date null,
 from_time 0, to_time 1439, weekdays [true ×7] (Monday first). Always present:
-id, name, reward, reward_value, sources, mode ("auto"|"coupon"), rank.
+id, name, reward, reward_value, sources, mode ("auto"|"coupon"|"employee"),
+rank. Optional `max_discount_amount` (2-dp AED, default null): the cap on a
+whole-check percentage reward.
 
 <line> — omitted keys default: weight null, options_price "0.00",
 is_non_revenue false, category_id null, returned_quantity 0, voided false, tax
@@ -82,12 +86,13 @@ is_non_revenue false, category_id null, returned_quantity 0, voided false, tax
 
     {
       "promotion": null | {
-        "id", "name", "mode": "auto"|"coupon",
+        "id", "name", "mode": "auto"|"coupon"|"employee",
         "scope": "order"|"lines",
         "is_percentage": bool,
         "value": "0.1500" (fraction, 4 dp) | "5.00" (AED),
         "amount": "3.75",                  # what it took off in total
-        "line_ids": ["L1", …]              # scope "lines" only
+        "line_ids": ["L1", …],             # scope "lines" only
+        "maximum_amount": "30.00"          # ONLY when a cap applied to it
       },
       "lines": [                           # NON-VOIDED lines, input order
         {"id", "base_price", "options_price", "unit_price", "gross", "discount",
@@ -117,8 +122,10 @@ Every quantisation is to 2 dp ROUND_HALF_UP ("money") unless stated.
    mode ∧ in_window(local) ∧ spend ≥ trigger_value. local = at in `timezone`.
    in_window: from_date ≤ local.date ≤ to_date (nulls open); weekdays[local
    weekday, Monday=0]; m = hour×60+minute; from_time ≤ to_time ? from ≤ m ≤ to :
-   m ≥ from ∨ m ≤ to. If coupon_id names a promotion eligible as "coupon" it
-   wins; else the eligible "auto" promotion with the lowest rank; else none.
+   m ≥ from ∨ m ≤ to. If coupon_id names a promotion eligible in its own mode
+   — "coupon", or "employee" AND employee_code_ok — it wins; else the eligible
+   "auto" promotion with the lowest rank; else none. An unknown mode is never
+   eligible.
 4. value = reward_value/100 rounded HALF_UP to 4 dp for percentage_off_order,
    reward_value (AED) for fixed_off_order.
    • category_ids non-empty → targets = billable lines whose category_id is
@@ -126,7 +133,10 @@ Every quantisation is to 2 dp ROUND_HALF_UP ("money") unless stated.
      discount: amount_on(gross) where gross = money(unit_price_out × billable).
    • else one order-level discount.
    amount_on(base): base ≤ 0 → 0; raw = base × value (percentage) or
-   money(value) (fixed); result = money(min(money(raw), base)).
+   money(value) (fixed); a percentage with a cap → raw = min(raw, cap);
+   result = money(min(money(raw), base)). The cap is the promotion's
+   max_discount_amount, only for percentage_off_order with no category_ids
+   (one order-level discount); otherwise there is none.
 5. Per line (`pos_pricing._line_totals`): gross = money(unit_price_out ×
    billable); discount = its line discount (0 or the promotion); net =
    money(gross − discount). Non-revenue: tax 0, tax_exclusive_total = net,
@@ -718,6 +728,69 @@ def hand_cases() -> list[dict]:
             promotions=[_promo(1, reward="fixed_off_order", reward_value="123.45")],
         )
     )
+
+    # Employee coupons: "20% off the whole check, up to 30" — applied only with
+    # the code checked (employee_code_ok), capped, replacing the auto one.
+    staff = _promo(
+        4,
+        name="Employee 20%",
+        reward_value="20.0000",
+        mode="employee",
+        rank=0,
+        max_discount_amount="30.00",
+    )
+    cookies_auto = _promo(
+        5,
+        name="Counter 15%",
+        reward_value="15.0000",
+        mode="auto",
+        rank=1,
+        category_ids=[CAT_COOKIES],
+    )
+    for label, lines in (
+        ("under-cap", [_line(1, "12.50", 2, category_id=CAT_COOKIES)]),
+        ("exactly-cap", [_line(1, "150.00", category_id=CAT_BROWNIES)]),
+        ("half-cent-under", [_line(1, "149.97", category_id=CAT_BROWNIES)]),
+        (
+            "over-cap",
+            [
+                _line(1, "12.50", 8, category_id=CAT_COOKIES),
+                _line(2, "95.00", category_id=CAT_BROWNIES, tax=EXCL5),
+                _line(3, "4.00", is_non_revenue=True, tax=None),
+            ],
+        ),
+    ):
+        for ok in (True, False):
+            case = _case(
+                f"hand/employee/{label}/{'ok' if ok else 'no-code'}",
+                lines,
+                promotions=[staff, cookies_auto],
+                coupon=_pid(4),
+                rounding="0.25",
+            )
+            case["input"]["employee_code_ok"] = ok
+            add(case)
+    # The code alone selects nothing; an employee promotion is never auto.
+    case = _case(
+        "hand/employee/ok-without-selection",
+        [_line(1, "40.00", category_id=CAT_COOKIES)],
+        promotions=[staff, cookies_auto],
+    )
+    case["input"]["employee_code_ok"] = True
+    add(case)
+    # A cap on a category-scoped or fixed promotion is not applied.
+    for label, extra in (
+        ("lines", {"category_ids": [CAT_COOKIES]}),
+        ("fixed", {"reward": "fixed_off_order", "reward_value": "50.00"}),
+    ):
+        case = _case(
+            f"hand/employee/cap-ignored/{label}",
+            [_line(1, "60.00", 3, category_id=CAT_COOKIES)],
+            promotions=[{**staff, **extra}],
+            coupon=_pid(4),
+        )
+        case["input"]["employee_code_ok"] = True
+        add(case)
     return cases
 
 
@@ -858,6 +931,7 @@ def price_vector(data: dict) -> dict:
         vat_registered=bool(inp["vat_registered"]),
         source=inp.get("source", "cashier"),
         order_type=inp.get("order_type", "pickup"),
+        employee_code_ok=bool(inp.get("employee_code_ok", False)),
     )
     return cp.pricing_to_wire(pricing)
 

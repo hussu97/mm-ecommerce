@@ -30,8 +30,8 @@ import pytest
 
 from app.core.money import money
 from app.models.pos_order import OrderTax
+from app.services.pos import auto_promotion_service, pos_order_service, promotion_rules
 from app.services.pos import counter_pricing as cp
-from app.services.pos import pos_order_service, promotion_rules
 from scripts import export_counter_pricing_vectors as vectors
 
 
@@ -62,7 +62,10 @@ def test_the_fixture_exercises_every_branch_of_the_engine():
     document = json.loads(vectors.OUT_PATH.read_text())
     expected = [v["expected"] for v in document["vectors"]]
     promos = [e["promotion"] for e in expected if e["promotion"]]
-    assert {p["mode"] for p in promos} == {"auto", "coupon"}
+    assert {p["mode"] for p in promos} == {"auto", "coupon", "employee"}
+    # A capped employee discount, both held at its cap and under it.
+    capped = [p for p in promos if "maximum_amount" in p]
+    assert {p["amount"] == p["maximum_amount"] for p in capped} == {True, False}
     assert {p["scope"] for p in promos} == {"order", "lines"}
     assert {p["is_percentage"] for p in promos} == {True, False}
     assert any(e["rounding"] != "0.00" for e in expected)
@@ -93,6 +96,7 @@ def _context(rng: random.Random) -> cp.PricingContext:
     promotions = []
     for rank in range(rng.choice([0, 1, 2, 3])):
         reward = rng.choice(["percentage_off_order", "fixed_off_order"])
+        mode = rng.choice(["auto", "auto", "coupon", "employee"])
         promotions.append(
             cp.promo_rule_from_wire(
                 {
@@ -111,8 +115,11 @@ def _context(rng: random.Random) -> cp.PricingContext:
                         else []
                     ),
                     "sources": ["cashier"],
-                    "mode": rng.choice(["auto", "auto", "coupon"]),
+                    "mode": mode,
                     "rank": rank,
+                    "max_discount_amount": (
+                        f"{rng.choice([5, 10, 30])}.00" if mode == "employee" else None
+                    ),
                 },
                 BRANCH,
             )
@@ -198,8 +205,16 @@ async def test_price_check_equals_recalculate_with_the_same_bundle(monkeypatch, 
     at = datetime(2026, 9, 23, 8, 0, tzinfo=timezone.utc) + timedelta(
         minutes=rng.randint(0, 1440)
     )
+    # Whether the staff code on the check holds — a database question the
+    # server answers per re-price; pinned here so both sides see the same.
+    code_ok = rng.random() < 0.7
+    monkeypatch.setattr(
+        auto_promotion_service.employee_code_service,
+        "order_code_ok",
+        AsyncMock(return_value=code_ok),
+    )
 
-    pricing = cp.price_check(ctx, lines, at, coupon_id)
+    pricing = cp.price_check(ctx, lines, at, coupon_id, employee_code_ok=code_ok)
     order = _order_for(lines, coupon_id)
     taxes = await _recalculate(monkeypatch, order, ctx, at)
 

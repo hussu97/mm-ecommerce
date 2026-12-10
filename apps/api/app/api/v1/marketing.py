@@ -13,16 +13,20 @@ from app.core.deps import get_db
 from app.core.exceptions import UnprocessableError
 from app.core.permissions import require, require_any
 from app.models import Promotion
+from app.models.branch import Branch
 from app.models.user import User
 from app.schemas.marketing import (  # noqa: F401 — re-exported for older imports
     AvailablePromotionResponse,
+    EmployeeCodeCheckRequest,
+    EmployeeCodeCheckResponse,
     PromotionCreate,
     PromotionResponse,
     PromotionUpdate,
     PromotionUsageResponse,
     check_branch_modes,
+    check_employee_fields,
 )
-from app.services.pos import auto_promotion_service
+from app.services.pos import auto_promotion_service, employee_code_service
 
 from .pos_config import build_crud_router
 
@@ -81,6 +85,14 @@ def _prepare_promotion_write(
             reward=merged("reward", None),
             trigger=merged("trigger", "spend"),
             sources=merged("sources", []) or [],
+        )
+        check_employee_fields(
+            max_discount_amount=merged("max_discount_amount", None),
+            requires_employee_code=bool(merged("requires_employee_code", False)),
+            employee_code_monthly_limit=merged("employee_code_monthly_limit", None),
+            reward=merged("reward", None),
+            category_ids=merged("category_ids", []) or [],
+            auto_branch_ids=auto_ids,
         )
     except ValueError as exc:
         raise UnprocessableError(str(exc)) from exc
@@ -151,11 +163,44 @@ async def available_promotions(
             category_ids=list(promo.category_ids or []),
             mode=mode,
             is_live_now=live,
+            max_discount_amount=promo.max_discount_amount,
+            employee_code_monthly_limit=promo.employee_code_monthly_limit,
         )
         for promo, mode, live in await auto_promotion_service.available_at(
             db, branch_id
         )
     ]
+
+
+@pos_promotions_router.post("/employee-code", response_model=EmployeeCodeCheckResponse)
+async def check_employee_code(
+    data: EmployeeCodeCheckRequest,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(require("pos.promotions.apply")),
+):
+    """Check a staff member's employee code for an employee coupon before the
+    register selects it: 422, in words the cashier can read out, if the code
+    is unknown, its owner is inactive, or this month's uses are spent.
+
+    The register asks this whether it prices the check itself (local-first)
+    or not; the code is checked again when the coupon is set
+    (`PUT /pos/orders/{id}/coupon`) or the sale is synced, and on every
+    re-price."""
+    promotion = await db.get(Promotion, data.promotion_id)
+    branch = await db.get(Branch, data.branch_id)
+    if promotion is None or branch is None:
+        raise UnprocessableError("The employee discount does not run at this branch")
+    checked = await employee_code_service.check(
+        db, raw_code=data.code, promotion=promotion, branch=branch
+    )
+    return EmployeeCodeCheckResponse(
+        code=checked.code,
+        user_id=checked.user.id,
+        name=checked.user.display_name or checked.code,
+        used_this_month=checked.used_this_month,
+        monthly_limit=checked.monthly_limit,
+        remaining=checked.remaining,
+    )
 
 
 __all__ = [

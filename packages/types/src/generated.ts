@@ -7979,8 +7979,9 @@ export interface paths {
         /**
          * Apply Coupon
          * @description Select a coupon-mode promotion on the check (replacing any other) and
-         *     re-price. 422 unless it runs as a coupon at the order's branch; 409 unless
-         *     the order is an open counter check.
+         *     re-price. 422 unless it runs as a coupon at the order's branch (an
+         *     `employee` coupon also needs a valid `employee_code`); 409 unless the order
+         *     is an open counter check.
          */
         put: operations["apply_coupon_api_v1_pos_orders__order_id__coupon_put"];
         post?: never;
@@ -8397,6 +8398,33 @@ export interface paths {
         get: operations["available_promotions_api_v1_pos_promotions_available_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pos/promotions/employee-code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Employee Code
+         * @description Check a staff member's employee code for an employee coupon before the
+         *     register selects it: 422, in words the cashier can read out, if the code
+         *     is unknown, its owner is inactive, or this month's uses are spent.
+         *
+         *     The register asks this whether it prices the check itself (local-first)
+         *     or not; the code is checked again when the coupon is set
+         *     (`PUT /pos/orders/{id}/coupon`) or the sale is synced, and on every
+         *     re-price.
+         */
+        post: operations["check_employee_code_api_v1_pos_promotions_employee_code_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -11419,8 +11447,13 @@ export interface components {
         /**
          * ApplyCouponRequest
          * @description `PUT /pos/orders/{id}/coupon` — the coupon-mode promotion to select.
+         *
+         *     `employee_code` is required for an `employee` coupon and ignored for any
+         *     other; it is trimmed and lowercased server-side.
          */
         ApplyCouponRequest: {
+            /** Employee Code */
+            employee_code?: string | null;
             /**
              * Promotion Id
              * Format: uuid
@@ -11500,7 +11533,9 @@ export interface components {
          * @description A counter promotion as the register lists it for one branch.
          *
          *     `mode` is how it runs there: `coupon` ones are the chips the cashier taps,
-         *     the `auto` one is applied by itself (the register may label it).
+         *     the `auto` one is applied by itself (the register may label it), and an
+         *     `employee` one is a chip that asks for a staff member's employee code
+         *     (`POST /pos/promotions/employee-code`) before it is selected.
          *     `is_live_now` is the schedule (dates, weekday, time window) in the shop's
          *     time zone at the moment of the request; min spend is left to the check,
          *     via `trigger_value`.
@@ -11508,6 +11543,8 @@ export interface components {
         AvailablePromotionResponse: {
             /** Category Ids */
             category_ids: string[];
+            /** Employee Code Monthly Limit */
+            employee_code_monthly_limit?: number | null;
             /**
              * Id
              * Format: uuid
@@ -11515,11 +11552,13 @@ export interface components {
             id: string;
             /** Is Live Now */
             is_live_now: boolean;
+            /** Max Discount Amount */
+            max_discount_amount?: string | null;
             /**
              * Mode
              * @enum {string}
              */
-            mode: "coupon" | "auto";
+            mode: "coupon" | "auto" | "employee";
             /** Name */
             name: string;
             /** Reward */
@@ -12600,6 +12639,16 @@ export interface components {
          *     eligible wins; otherwise the eligible `auto` promotion with the lowest
          *     `rank`. An ineligible selected coupon falls back to auto.
          *
+         *     `mode == employee` is a coupon that needs a staff member's employee code:
+         *     the register checks the code with `POST /pos/promotions/employee-code`
+         *     before selecting it, sends it with the sale (`employee_code`), and it is
+         *     eligible only with that code on the check. A register that does not know
+         *     the mode must not offer or apply it.
+         *
+         *     `max_discount_amount` (AED, null = none) caps a `percentage_off_order`
+         *     reward taken as one order-level discount: the order discount is
+         *     `min(round2(base × fraction), max_discount_amount, base)`.
+         *
          *     `reward_value` is a percent for `percentage_off_order` (`"15.0000"` =
          *     15%; the fraction used is `reward_value/100` rounded half-up to 4 dp) and
          *     AED for `fixed_off_order`. With `category_ids`, the discount is applied to
@@ -12635,11 +12684,13 @@ export interface components {
              * @default true
              */
             is_active: boolean;
+            /** Max Discount Amount */
+            max_discount_amount?: string | null;
             /**
              * Mode
              * @enum {string}
              */
-            mode: "auto" | "coupon";
+            mode: "auto" | "coupon" | "employee";
             /** Name */
             name: string;
             /**
@@ -13698,6 +13749,8 @@ export interface components {
             device_id?: string | null;
             /** Display Number */
             display_number?: string | null;
+            /** Employee Code */
+            employee_code?: string | null;
             /**
              * Id
              * Format: uuid
@@ -13906,6 +13959,8 @@ export interface components {
             device_id: string;
             /** Display Number */
             display_number: string;
+            /** Employee Code */
+            employee_code?: string | null;
             /** Engine Version */
             engine_version: number;
             /**
@@ -15531,6 +15586,46 @@ export interface components {
             label: string;
             /** Value */
             value: string;
+        };
+        /**
+         * EmployeeCodeCheckRequest
+         * @description `POST /pos/promotions/employee-code` — a code the cashier typed, for an
+         *     employee coupon. Normalised server-side (trimmed, lowercased, no spaces).
+         */
+        EmployeeCodeCheckRequest: {
+            /**
+             * Branch Id
+             * Format: uuid
+             */
+            branch_id: string;
+            /** Code */
+            code: string;
+            /**
+             * Promotion Id
+             * Format: uuid
+             */
+            promotion_id: string;
+        };
+        /**
+         * EmployeeCodeCheckResponse
+         * @description A code that checked out: whose it is and what is left of its month.
+         */
+        EmployeeCodeCheckResponse: {
+            /** Code */
+            code: string;
+            /** Monthly Limit */
+            monthly_limit: number | null;
+            /** Name */
+            name: string;
+            /** Remaining */
+            remaining: number | null;
+            /** Used This Month */
+            used_this_month: number;
+            /**
+             * User Id
+             * Format: uuid
+             */
+            user_id: string;
         };
         /** EmployeeCreate */
         EmployeeCreate: {
@@ -20822,6 +20917,8 @@ export interface components {
             driver_name?: string | null;
             /** Driver Phone */
             driver_phone?: string | null;
+            /** Employee Code User Id */
+            employee_code_user_id?: string | null;
             /** External Reference */
             external_reference?: string | null;
             /**
@@ -22114,6 +22211,8 @@ export interface components {
             category_ids?: string[];
             /** Coupon Branch Ids */
             coupon_branch_ids?: string[];
+            /** Employee Code Monthly Limit */
+            employee_code_monthly_limit?: number | null;
             /** From Date */
             from_date?: string | null;
             /**
@@ -22161,6 +22260,8 @@ export interface components {
              * @default true
              */
             is_wed: boolean;
+            /** Max Discount Amount */
+            max_discount_amount?: number | string | null;
             /**
              * Max Uses Per Order
              * @default 1
@@ -22177,6 +22278,11 @@ export interface components {
              * @default 100
              */
             priority: number;
+            /**
+             * Requires Employee Code
+             * @default false
+             */
+            requires_employee_code: boolean;
             /**
              * Reward
              * @enum {string}
@@ -22245,6 +22351,8 @@ export interface components {
             created_at: string;
             /** Deleted At */
             deleted_at: string | null;
+            /** Employee Code Monthly Limit */
+            employee_code_monthly_limit?: number | null;
             /** From Date */
             from_date: string | null;
             /** From Time */
@@ -22270,6 +22378,8 @@ export interface components {
             is_tue: boolean;
             /** Is Wed */
             is_wed: boolean;
+            /** Max Discount Amount */
+            max_discount_amount?: string | null;
             /** Max Uses Per Order */
             max_uses_per_order: number;
             /** Name */
@@ -22278,6 +22388,11 @@ export interface components {
             order_types: string[];
             /** Priority */
             priority: number;
+            /**
+             * Requires Employee Code
+             * @default false
+             */
+            requires_employee_code: boolean;
             /** Reward */
             reward: string;
             /** Reward Product Ids */
@@ -22318,6 +22433,8 @@ export interface components {
             category_ids?: string[] | null;
             /** Coupon Branch Ids */
             coupon_branch_ids?: string[] | null;
+            /** Employee Code Monthly Limit */
+            employee_code_monthly_limit?: number | null;
             /** From Date */
             from_date?: string | null;
             /** From Time */
@@ -22338,6 +22455,8 @@ export interface components {
             is_tue?: boolean | null;
             /** Is Wed */
             is_wed?: boolean | null;
+            /** Max Discount Amount */
+            max_discount_amount?: number | string | null;
             /** Max Uses Per Order */
             max_uses_per_order?: number | null;
             /** Name */
@@ -22346,6 +22465,8 @@ export interface components {
             order_types?: ("pickup" | "delivery")[] | null;
             /** Priority */
             priority?: number | null;
+            /** Requires Employee Code */
+            requires_employee_code?: boolean | null;
             /** Reward */
             reward?: string | null;
             /** Reward Product Ids */
@@ -24390,6 +24511,8 @@ export interface components {
             display_name: string | null;
             /** Email */
             email: string;
+            /** Employee Code */
+            employee_code?: string | null;
             /**
              * Has Pin
              * @default false
@@ -42518,6 +42641,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AvailablePromotionResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_employee_code_api_v1_pos_promotions_employee_code_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EmployeeCodeCheckRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmployeeCodeCheckResponse"];
                 };
             };
             /** @description Validation Error */

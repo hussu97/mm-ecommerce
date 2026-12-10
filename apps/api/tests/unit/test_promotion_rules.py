@@ -308,3 +308,70 @@ class TestRuleFrom:
         assert rules.mode_at(rule, A) == "auto" and rules.mode_at(rule, B) == "coupon"
         assert rule.weekdays[2] is False
         assert rule.trigger_value == Decimal("20")
+
+
+class TestEmployeeCoupons:
+    """A coupon that needs a staff code: mode `employee`, applied only with
+    `employee_code_ok`, never on its own, and capped."""
+
+    def _employee(self, **overrides):
+        fields = dict(
+            name="Employee 20%",
+            reward_value=Decimal("20"),
+            auto_branch_ids=[],
+            coupon_branch_ids=[A],
+            requires_employee_code=True,
+            max_discount_amount=Decimal("30"),
+        )
+        fields.update(overrides)
+        return _rule(**fields)
+
+    def test_runs_in_employee_mode_at_its_coupon_branches(self):
+        rule = self._employee()
+        assert rules.mode_at(rule, A) == "employee"
+        assert rules.mode_at(rule, B) is None
+        assert rules.mode_at(_rule(auto_branch_ids=[], coupon_branch_ids=[A]), A) == (
+            "coupon"
+        )
+
+    def test_applies_only_with_the_code_checked(self):
+        auto = _rule(priority=1)
+        staff = self._employee()
+        both = [staff, auto]
+        assert rules.choose(both, _facts(), WED_NOON, coupon_id=staff.id) == auto
+        assert (
+            rules.choose(
+                both, _facts(), WED_NOON, coupon_id=staff.id, employee_code_ok=True
+            )
+            == staff
+        )
+
+    def test_a_checked_code_selects_nothing_by_itself(self):
+        staff = self._employee()
+        assert rules.choose([staff], _facts(), WED_NOON, employee_code_ok=True) is None
+
+    def test_a_plain_coupon_ignores_the_code_flag(self):
+        coupon = _rule(auto_branch_ids=[], coupon_branch_ids=[A])
+        assert rules.choose([coupon], _facts(), WED_NOON, coupon_id=coupon.id) == coupon
+
+    def test_the_cap_holds_only_on_a_whole_check_percentage(self):
+        assert rules.discount_cap(self._employee()) == Decimal("30")
+        assert rules.discount_cap(self._employee(max_discount_amount=None)) is None
+        assert rules.discount_cap(self._employee(reward="fixed_off_order")) is None
+        assert rules.discount_cap(self._employee(category_ids=[uuid.uuid4()])) is None
+
+    def test_rule_from_reads_the_new_columns(self):
+        promo = Promotion(
+            id=uuid.uuid4(),
+            name="Employee 20%",
+            reward="percentage_off_order",
+            reward_value=Decimal("20"),
+            sources=["cashier"],
+            coupon_branch_ids=[A],
+            max_discount_amount=Decimal("30.00"),
+            requires_employee_code=True,
+        )
+        rule = rules.rule_from(promo)
+        assert rule.requires_employee_code is True
+        assert rule.max_discount_amount == Decimal("30.00")
+        assert rules.mode_at(rule, A) == "employee"

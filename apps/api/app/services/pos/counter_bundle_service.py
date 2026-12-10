@@ -163,6 +163,9 @@ def _promotion(promo: Promotion, mode: str, rank: int) -> BundlePromotion:
         from_time=rule.from_time,
         to_time=rule.to_time,
         weekdays=list(rule.weekdays),
+        max_discount_amount=(
+            fmt_money(cap) if (cap := promotion_rules.discount_cap(rule)) else None
+        ),
     )
 
 

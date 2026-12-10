@@ -45,6 +45,7 @@ from app.schemas.pos import (
     StaffUpdate,
 )
 from app.services import audit_service, crud_service
+from app.services.pos import employee_code_service
 
 router = APIRouter()
 
@@ -446,6 +447,9 @@ async def create_staff(
     )
     db.add(user)
     await db.flush()
+    if user.pin_hash:
+        # Everyone who rings up at the POS gets an employee-discount code.
+        await employee_code_service.ensure_code(db, user)
     await _sync_branches(db, user, data.branch_ids)
     await db.refresh(user)
 
@@ -563,6 +567,9 @@ async def update_staff(
         payload["pin_hash"] = hash_password(data.pin)
 
     user = await crud_service.update(db, user, payload)
+    if user.pin_hash:
+        # First PIN for an existing account: it is POS staff now.
+        await employee_code_service.ensure_code(db, user)
     if data.branch_ids is not None:
         await _sync_branches(db, user, data.branch_ids)
 

@@ -10,12 +10,13 @@
 
 ## Index
 
-72 entries. Each title is written to be the whole lesson, so
+73 entries. Each title is written to be the whole lesson, so
 skimming this list is usually enough to know whether the body applies to
 what you are about to do.
 
 | When | Lesson |
 |---|---|
+| 2026-12-10 | [In this shop "employee" can mean two tables: ask which before designing](#2026-12-10-in-this-shop-employee-can-mean-two-tables-ask-which-before-designing) |
 | 2026-10-10 | [An advisory lock key is an identity, not a counter: check it is free before taking it](#2026-10-10-an-advisory-lock-key-is-an-identity-not-a-counter-check-it-is-free-before-taking-it) |
 | 2026-09-05 | [When the user asks for a worktree, create it before the first implementation edit](#2026-09-05-when-the-user-asks-for-a-worktree-create-it-before-the-first-implementation-edit) |
 | 2026-08-18 | [A fix that needs somebody to run it is not a fix](#2026-08-18-a-fix-that-needs-somebody-to-run-it-is-not-a-fix) |
@@ -91,6 +92,19 @@ what you are about to do.
 | 2026-08-23 | [Ask what a null means before you let it reach money](#ask-what-a-null-means-before-you-let-it-reach-money-2026-08-23) |
 
 ## Lessons
+
+### [2026-12-10] In this shop "employee" can mean two tables: ask which before designing
+- **What went wrong**: asked for employee discount codes "for all employees", I
+  read "employees" as the HR `employees` table and designed the column, the
+  generator and the migration's code list around it. Hussain corrected it
+  twice: *all staff members, not the employees* — *the ones where they have
+  codes to login into POS*. The people who use the register are `users` with a
+  POS PIN (`pin_hash IS NOT NULL`), a different and only partly overlapping set.
+- **Rule**: when a request names a group of people, find every table that could
+  hold them (`employees`, `users`/staff, `customers`) and say which one the
+  design keys on in the first clarifying question. The word the user picks is
+  the everyday word, not the table name; the tell is *where the thing gets
+  used* — a POS-only feature belongs to the people who sign in to the POS.
 
 ### [2026-09-05] When the user asks for a worktree, create it before the first implementation edit
 - **What went wrong**: I started the inventory implementation by creating a

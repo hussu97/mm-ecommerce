@@ -29,7 +29,20 @@ the two cannot disagree by construction:
   VAT-registered charges no VAT (the rate goes to zero; the inclusive price, and
   so the customer's total, is unchanged);
 * `promotion_rules` — mode, scope, schedule, min spend, coupon-replaces-auto,
-  and which lines a category-scoped promotion covers.
+  which lines a category-scoped promotion covers, and the cap on an
+  order-level percentage (`DiscountInput.maximum_amount`, which
+  `pos_pricing` has always honoured).
+
+**Why the cap is not an engine version.** It is new arithmetic, but only a
+promotion in mode `employee` carries one today, and an engine that predates
+that mode never selects such a promotion (`mode` unknown → never eligible, no
+chip) — so no terminal can price a capped discount without implementing the
+cap, and no sale citing one can come from a build that cannot. The bundle and
+the vectors gate it by mode, the way `ENGINE_VERSION` would gate it by build,
+and without sending every older till back to the server flow on deploy day. A
+cap on an `auto` or plain `coupon` promotion WOULD reach older engines, which
+is why the API refuses one there (`schemas.marketing.check_cap`) until this is
+an engine version.
 
 `recalculate(db, order, ctx=None)` behaves exactly as it always has;
 `recalculate(db, order, ctx=<PricingContext>)` takes the same inputs from a
@@ -255,6 +268,8 @@ class AppliedPromotion:
     amount: Decimal
     #: The lines it discounted (scope `lines`), in input order.
     line_ids: tuple = ()
+    #: The cap it was applied under (AED), or None.
+    maximum_amount: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -331,6 +346,7 @@ def price_lines(
     vat_registered: bool,
     source: str = COUNTER_SOURCE,
     order_type: str = COUNTER_ORDER_TYPE,
+    employee_code_ok: bool = False,
 ) -> CheckPricing:
     """Price a check whose lines carry every attribute. See `price_check`.
 
@@ -359,19 +375,28 @@ def price_lines(
     facts = promotion_rules.OrderFacts(
         source=source, branch_id=branch_id, order_type=order_type, spend=spend
     )
-    chosen = promotion_rules.choose(promotions, facts, local_dt, coupon_id=coupon_id)
+    chosen = promotion_rules.choose(
+        promotions,
+        facts,
+        local_dt,
+        coupon_id=coupon_id,
+        employee_code_ok=employee_code_ok,
+    )
 
     targets: set | None = None
     promo_input: DiscountInput | None = None
     is_percentage = False
     value = Decimal("0")
+    cap: Decimal | None = None
     if chosen is not None:
         is_percentage, value = promotion_discount(chosen)
+        cap = promotion_rules.discount_cap(chosen)
         promo_input = DiscountInput(
             name=chosen.name,
             source="promotion",
             is_percentage=is_percentage,
             value=value,
+            maximum_amount=cap,
         )
         targets = (
             promotion_rules.per_line_targets(chosen, billable_facts) or set()
@@ -455,6 +480,7 @@ def price_lines(
             value=value,
             amount=amount,
             line_ids=line_ids,
+            maximum_amount=cap,
         )
 
     return CheckPricing(
@@ -499,11 +525,15 @@ def price_check(
     lines: Sequence[CheckLine],
     at: datetime,
     coupon_id: uuid.UUID | None = None,
+    *,
+    employee_code_ok: bool = False,
 ) -> CheckPricing:
     """Price a counter check against a config bundle, as of the instant `at`.
 
     The single function the register's engine is a port of. `at` is an aware
     instant; the promotion schedules read it on the bundle's time zone.
+    `employee_code_ok` says the staff code on the check checked out, which an
+    `employee` coupon needs (`promotion_rules.choose`).
     """
     return price_lines(
         [resolve_line(ctx, line) for line in lines],
@@ -515,6 +545,7 @@ def price_check(
         vat_registered=ctx.vat_registered,
         source=ctx.source,
         order_type=ctx.order_type,
+        employee_code_ok=employee_code_ok,
     )
 
 
@@ -536,8 +567,10 @@ def promo_rule_from_wire(
 ) -> promotion_rules.PromoRule:
     """A bundle/vector promotion (see `CounterBundlePromotion`) as a
     `PromoRule`. `mode` becomes the branch's membership of the auto/coupon
-    list and `rank` the priority (the bundle is already sorted best-first)."""
+    list and `rank` the priority (the bundle is already sorted best-first).
+    Mode `employee` is a coupon that needs a staff code."""
     mode = data.get("mode", "auto")
+    cap = data.get("max_discount_amount")
     weekdays = tuple(bool(w) for w in data.get("weekdays", [True] * 7))
     if len(weekdays) != 7:
         raise ValueError("weekdays must list Monday..Sunday")
@@ -557,7 +590,11 @@ def promo_rule_from_wire(
         order_types=frozenset(data.get("order_types", [])),
         sources=frozenset(data.get("sources", [])),
         auto_branch_ids=frozenset({branch_id}) if mode == "auto" else frozenset(),
-        coupon_branch_ids=frozenset({branch_id}) if mode == "coupon" else frozenset(),
+        coupon_branch_ids=(
+            frozenset({branch_id})
+            if mode in promotion_rules.SELECTED_MODES
+            else frozenset()
+        ),
         priority=int(data.get("rank", 0)),
         created_ts=0.0,
         is_active=bool(data.get("is_active", True)),
@@ -567,6 +604,8 @@ def promo_rule_from_wire(
         from_time=int(data.get("from_time", 0)),
         to_time=int(data.get("to_time", 1439)),
         weekdays=weekdays,  # type: ignore[arg-type]
+        max_discount_amount=Decimal(str(cap)) if cap is not None else None,
+        requires_employee_code=mode == "employee",
     )
 
 
@@ -620,6 +659,13 @@ def pricing_to_wire(pricing: CheckPricing) -> dict[str, Any]:
                 else fmt_money(promo.value),
                 "amount": fmt_money(promo.amount),
                 "line_ids": [str(i) for i in promo.line_ids],
+                # Only when capped, so every vector written before caps
+                # existed still reads the same.
+                **(
+                    {"maximum_amount": fmt_money(promo.maximum_amount)}
+                    if promo.maximum_amount is not None
+                    else {}
+                ),
             }
         ),
         "lines": [

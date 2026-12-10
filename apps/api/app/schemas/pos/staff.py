@@ -93,6 +93,9 @@ class StaffResponse(ORMModel):
     is_staff: bool
     is_driver: bool
     has_pin: bool = False
+    #: Their personal employee-discount code (`adar977`), typed at the till
+    #: for the employee coupon. Generated once they can sign in to the POS.
+    employee_code: str | None = None
     created_at: datetime
     updated_at: datetime
 

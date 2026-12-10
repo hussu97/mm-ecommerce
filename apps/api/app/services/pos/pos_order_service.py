@@ -66,6 +66,7 @@ from app.services.pos import (
     auto_promotion_service,
     business_day_service,
     counter_pricing,
+    employee_code_service,
     pos_pricing,
     till_service,
 )
@@ -1157,7 +1158,11 @@ async def remove_discount(
 
 
 async def set_coupon(
-    db: AsyncSession, *, order: Order, promotion_id: uuid.UUID
+    db: AsyncSession,
+    *,
+    order: Order,
+    promotion_id: uuid.UUID,
+    employee_code: str | None = None,
 ) -> Order:
     """Select a coupon-mode promotion on an open counter check, and re-price.
 
@@ -1166,19 +1171,36 @@ async def set_coupon(
     coupon stays selected and simply isn't applied until the check qualifies —
     see `promotion_rules.choose`. One coupon per order; selecting another
     replaces it.
+
+    An `employee` coupon also needs `employee_code`, checked here in full
+    (`employee_code_service.check`, 422 in the cashier's words) and recorded
+    on the order as whose discount it is. Any other coupon clears that.
     """
     _assert_open(order)
     _assert_counter_check(order)
     promo = await db.get(Promotion, promotion_id)
-    if (
-        promo is None
-        or promo.deleted_at is not None
-        or not promo.is_active
-        or promo.applies_at(order.branch_id) != "coupon"
-    ):
+    mode = (
+        promo.applies_at(order.branch_id)
+        if promo is not None and promo.deleted_at is None and promo.is_active
+        else None
+    )
+    if mode not in ("coupon", "employee"):
         raise UnprocessableError(
             "That promotion is not available as a coupon at this branch"
         )
+    if mode == "employee":
+        branch = await db.get(Branch, order.branch_id)
+        checked = await employee_code_service.check(
+            db,
+            raw_code=employee_code,
+            promotion=promo,
+            branch=branch,
+            business_date=order.business_date,
+            exclude_order_id=order.id,
+        )
+        order.employee_code_user_id = checked.user.id
+    else:
+        order.employee_code_user_id = None
     order.applied_coupon_promotion_id = promo.id
     await db.flush()
     return await recalculate(db, order)
@@ -1186,10 +1208,11 @@ async def set_coupon(
 
 async def clear_coupon(db: AsyncSession, *, order: Order) -> Order:
     """Deselect the check's coupon (idempotent), and re-price — the auto
-    promotion, if any, comes back."""
+    promotion, if any, comes back. An employee code goes with it."""
     _assert_open(order)
     _assert_counter_check(order)
     order.applied_coupon_promotion_id = None
+    order.employee_code_user_id = None
     await db.flush()
     return await recalculate(db, order)
 
@@ -1234,6 +1257,12 @@ async def apply_charge(
 
 
 # ─── Repricing ────────────────────────────────────────────────────────────────
+
+
+def _cap(discount: OrderDiscount) -> Decimal | None:
+    """A discount row's cap as `pos_pricing` takes it (None = uncapped)."""
+    cap = getattr(discount, "maximum_amount", None)
+    return None if cap is None else Decimal(str(cap))
 
 
 async def recalculate(
@@ -1351,6 +1380,7 @@ async def recalculate(
                         source=d.source,
                         is_percentage=d.is_percentage,
                         value=Decimal(str(d.value)),
+                        maximum_amount=_cap(d),
                     )
                     for d in per_item_discounts.get(item.id, [])
                 ],
@@ -1397,6 +1427,7 @@ async def recalculate(
                 source=order_level.source,
                 is_percentage=order_level.is_percentage,
                 value=Decimal(str(order_level.value)),
+                maximum_amount=_cap(order_level),
             )
             if order_level
             else None

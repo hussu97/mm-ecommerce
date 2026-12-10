@@ -22,6 +22,17 @@ The model the rules encode:
   discount the shop gives everyone anyway.
 * A manual order-level discount stands both down — that rule lives in the
   service, because it reads `OrderDiscount` rows.
+* An **employee** coupon (`requires_employee_code`) is a coupon that applies
+  only with a valid staff code on the check. At its coupon branches it runs in
+  mode `employee`, so a register that predates the mode never offers it, and
+  `choose` applies it only when the caller says the code checked out
+  (`employee_code_ok`). Whether it does — the code exists, its owner is
+  active, the month's uses are not spent — is a database question the caller
+  answers (`employee_code_service`); the rules only refuse to apply the
+  coupon without that answer.
+* A percentage reward may carry a **cap** (`max_discount_amount`): "20%, up to
+  30 AED". It caps the one order-level discount; a category-scoped promotion
+  carries none (the API refuses one there).
 """
 
 from __future__ import annotations
@@ -33,7 +44,11 @@ from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
 
-Mode = Literal["auto", "coupon"]
+Mode = Literal["auto", "coupon", "employee"]
+
+#: The modes a cashier selects (`Order.applied_coupon_promotion_id`), as
+#: opposed to `auto`, which applies itself.
+SELECTED_MODES = frozenset({"coupon", "employee"})
 
 #: The rewards the counter engine can apply unattended: both reduce to one
 #: order-level discount (or one per matching line when category-scoped).
@@ -72,6 +87,10 @@ class PromoRule:
     to_time: int
     #: Monday=0 … Sunday=6, Python's `weekday()` convention.
     weekdays: tuple[bool, bool, bool, bool, bool, bool, bool]
+    #: The most a percentage reward takes off the check, in AED. None = uncapped.
+    max_discount_amount: Decimal | None = None
+    #: A coupon that needs a staff code — mode `employee` at coupon branches.
+    requires_employee_code: bool = False
 
 
 @dataclass(frozen=True)
@@ -136,6 +155,12 @@ def rule_from(promo: Any) -> PromoRule:
             _flag(promo.is_sat),
             _flag(promo.is_sun),
         ),
+        max_discount_amount=(
+            Decimal(str(cap))
+            if (cap := getattr(promo, "max_discount_amount", None)) is not None
+            else None
+        ),
+        requires_employee_code=bool(getattr(promo, "requires_employee_code", False)),
     )
 
 
@@ -143,13 +168,14 @@ def rule_from(promo: Any) -> PromoRule:
 
 
 def mode_at(rule: PromoRule, branch_id: uuid.UUID | None) -> Mode | None:
-    """How `rule` runs at `branch_id`: `auto`, `coupon`, or not at all."""
+    """How `rule` runs at `branch_id`: `auto`, `coupon`, `employee` (a coupon
+    that needs a staff code), or not at all."""
     if branch_id is None:
         return None
     if branch_id in rule.auto_branch_ids:
         return "auto"
     if branch_id in rule.coupon_branch_ids:
-        return "coupon"
+        return "employee" if rule.requires_employee_code else "coupon"
     return None
 
 
@@ -242,17 +268,26 @@ def choose(
     facts: OrderFacts,
     local_dt: datetime,
     coupon_id: uuid.UUID | None = None,
+    *,
+    employee_code_ok: bool = False,
 ) -> PromoRule | None:
     """The one promotion this check gets.
 
     The selected coupon when it is eligible as a coupon here and now; otherwise
     the best auto candidate. An ineligible coupon falls back to auto rather than
-    to nothing — see the module docstring.
+    to nothing — see the module docstring. An `employee` coupon is eligible only
+    with `employee_code_ok`: the caller has checked the staff code on the check.
     """
     rules = list(rules)
     if coupon_id is not None:
         coupon = next((r for r in rules if r.id == coupon_id), None)
-        if coupon is not None and is_eligible(coupon, facts, local_dt, mode="coupon"):
+        mode = mode_at(coupon, facts.branch_id) if coupon is not None else None
+        if (
+            coupon is not None
+            and mode in SELECTED_MODES
+            and (mode != "employee" or employee_code_ok)
+            and is_eligible(coupon, facts, local_dt, mode=mode)
+        ):
             return coupon
     autos = eligible(rules, facts, local_dt, mode="auto")
     return autos[0] if autos else None
@@ -278,6 +313,23 @@ def discount_value(rule: PromoRule) -> tuple[bool, Decimal]:
     return False, rule.reward_value
 
 
+def discount_cap(rule: PromoRule) -> Decimal | None:
+    """The cap on the discount `rule` gives, in AED, or None.
+
+    Only a percentage reward taken as one order-level discount is capped. A
+    fixed reward is its own ceiling, and a category-scoped one is a discount
+    per line, where one check-wide ceiling has no line to sit on (the API
+    refuses a cap there; a row written around it is simply uncapped).
+    """
+    if (
+        rule.max_discount_amount is None
+        or rule.reward != PERCENTAGE_REWARD
+        or rule.category_ids
+    ):
+        return None
+    return rule.max_discount_amount
+
+
 def per_line_targets(rule: PromoRule, lines: Iterable[LineFacts]) -> set | None:
     """Which lines take a per-item discount, or None for one order-level row.
 
@@ -300,7 +352,9 @@ __all__ = [
     "ORDER_LEVEL_REWARDS",
     "OrderFacts",
     "PromoRule",
+    "SELECTED_MODES",
     "choose",
+    "discount_cap",
     "discount_value",
     "eligible",
     "in_window",

@@ -69,7 +69,12 @@ from app.models.pos_order import (
     PosOrderStatusEnum,
 )
 from app.models.product import Product
-from app.services.pos import business_day_service, counter_pricing, promotion_rules
+from app.services.pos import (
+    business_day_service,
+    counter_pricing,
+    employee_code_service,
+    promotion_rules,
+)
 from app.services.pos.pos_reports._base import _COMPLETED_SALE
 
 logger = logging.getLogger(__name__)
@@ -310,8 +315,21 @@ async def sync_auto_discounts(
         promos = await without_exhausted(db, promos)
         rules = _rules(promos)
         local = await _local_clock(db, at)
+    # An employee coupon applies only while the staff code on the check holds
+    # up — asked of the database on every re-price, so a code whose month ran
+    # out on another till, or whose owner was deactivated, stops discounting.
+    employee_code_ok = False
+    selected = next((r for r in rules if r.id == coupon_id), None)
+    if selected is not None and selected.requires_employee_code:
+        employee_code_ok = await employee_code_service.order_code_ok(
+            db, order, selected.id
+        )
     chosen = promotion_rules.choose(
-        rules, order_facts(order), local, coupon_id=coupon_id
+        rules,
+        order_facts(order),
+        local,
+        coupon_id=coupon_id,
+        employee_code_ok=employee_code_ok,
     )
 
     if chosen is None:
@@ -329,7 +347,14 @@ async def sync_auto_discounts(
             db, order, chosen, is_percentage, value, managed, ctx=ctx
         )
     else:
-        _apply_order_level(order, chosen, is_percentage, value, managed)
+        _apply_order_level(
+            order,
+            chosen,
+            is_percentage,
+            value,
+            managed,
+            cap=promotion_rules.discount_cap(chosen),
+        )
 
     await db.flush()
 
@@ -384,6 +409,7 @@ def _sync_managed_row(
     chosen: promotion_rules.PromoRule,
     is_percentage: bool,
     value: Decimal,
+    cap: Decimal | None = None,
 ) -> None:
     """Point an existing managed row at the chosen promotion, in place.
 
@@ -394,6 +420,7 @@ def _sync_managed_row(
     row.reference_id = chosen.id
     row.is_percentage = is_percentage
     row.value = value
+    row.maximum_amount = cap
 
 
 def _new_managed_row(
@@ -402,6 +429,7 @@ def _new_managed_row(
     value: Decimal,
     *,
     order_item_id=None,
+    cap: Decimal | None = None,
 ) -> OrderDiscount:
     return OrderDiscount(
         order_item_id=order_item_id,
@@ -410,6 +438,7 @@ def _new_managed_row(
         reference_id=chosen.id,
         is_percentage=is_percentage,
         value=value,
+        maximum_amount=cap,
         amount=Decimal("0"),  # filled by recalculate
         applied_by_id=None,  # nobody applied it; the engine did
     )
@@ -421,8 +450,11 @@ def _apply_order_level(
     is_percentage: bool,
     value: Decimal,
     managed: list[OrderDiscount],
+    *,
+    cap: Decimal | None = None,
 ) -> None:
-    """The whole-order discount: exactly one row, `order_item_id` NULL.
+    """The whole-order discount: exactly one row, `order_item_id` NULL, carrying
+    the promotion's cap (`maximum_amount`) for `recalculate` to price with.
 
     Also the migration path off a category-scoped config — any per-item managed
     rows left behind are cleared so only the single order-level one remains.
@@ -437,9 +469,11 @@ def _apply_order_level(
         order.order_discounts.remove(extra)
 
     if keep is None:
-        order.order_discounts.append(_new_managed_row(chosen, is_percentage, value))
+        order.order_discounts.append(
+            _new_managed_row(chosen, is_percentage, value, cap=cap)
+        )
     else:
-        _sync_managed_row(keep, chosen, is_percentage, value)
+        _sync_managed_row(keep, chosen, is_percentage, value, cap)
 
 
 async def _apply_per_category(

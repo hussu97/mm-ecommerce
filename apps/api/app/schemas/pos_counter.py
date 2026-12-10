@@ -196,6 +196,16 @@ class BundlePromotion(BaseModel):
     eligible wins; otherwise the eligible `auto` promotion with the lowest
     `rank`. An ineligible selected coupon falls back to auto.
 
+    `mode == employee` is a coupon that needs a staff member's employee code:
+    the register checks the code with `POST /pos/promotions/employee-code`
+    before selecting it, sends it with the sale (`employee_code`), and it is
+    eligible only with that code on the check. A register that does not know
+    the mode must not offer or apply it.
+
+    `max_discount_amount` (AED, null = none) caps a `percentage_off_order`
+    reward taken as one order-level discount: the order discount is
+    `min(round2(base × fraction), max_discount_amount, base)`.
+
     `reward_value` is a percent for `percentage_off_order` (`"15.0000"` =
     15%; the fraction used is `reward_value/100` rounded half-up to 4 dp) and
     AED for `fixed_off_order`. With `category_ids`, the discount is applied to
@@ -214,7 +224,7 @@ class BundlePromotion(BaseModel):
     branch_ids: list[UUID] = []
     order_types: list[str] = []
     sources: list[str] = []
-    mode: Literal["auto", "coupon"]
+    mode: Literal["auto", "coupon", "employee"]
     #: 0 = best. The bundle lists promotions best-first.
     rank: int
     is_active: bool = True
@@ -224,6 +234,8 @@ class BundlePromotion(BaseModel):
     to_time: int = 1439
     #: Monday … Sunday.
     weekdays: list[bool] = Field(default_factory=lambda: [True] * 7)
+    #: The cap on a whole-check percentage reward, 2-dp AED; null = none.
+    max_discount_amount: str | None = None
 
 
 class BundleKitchenFlow(BaseModel):
@@ -455,6 +467,12 @@ class CounterSaleRequest(BaseModel):
     void_reason_id: UUID | None = None
     #: The coupon chip the cashier selected, if any (selected ≠ applied).
     coupon_promotion_id: UUID | None = None
+    #: The staff code an `employee` coupon was selected with, as
+    #: `POST /pos/promotions/employee-code` returned it. Re-checked here: an
+    #: unknown code adds `unknown_employee_code`, and a code that no longer
+    #: holds (owner deactivated, month spent on another till) re-prices
+    #: without the coupon — a `pricing_mismatch`, never silent.
+    employee_code: str | None = Field(None, max_length=80)
     customer_name: str | None = Field(None, max_length=150)
     customer_phone: str | None = Field(None, max_length=30)
     notes: str | None = Field(None, max_length=2000)
@@ -514,6 +532,8 @@ class CounterPromoteRequest(BaseModel):
     device_id: UUID | None = None
     opened_at: AwareDatetime | None = None
     coupon_promotion_id: UUID | None = None
+    #: Required with an `employee` coupon, as for `PUT /coupon`.
+    employee_code: str | None = Field(None, max_length=80)
     customer_name: str | None = Field(None, max_length=150)
     customer_phone: str | None = Field(None, max_length=30)
     notes: str | None = Field(None, max_length=2000)

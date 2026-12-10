@@ -118,9 +118,13 @@ class ApplyDiscountRequest(BaseModel):
 
 
 class ApplyCouponRequest(BaseModel):
-    """`PUT /pos/orders/{id}/coupon` — the coupon-mode promotion to select."""
+    """`PUT /pos/orders/{id}/coupon` — the coupon-mode promotion to select.
+
+    `employee_code` is required for an `employee` coupon and ignored for any
+    other; it is trimmed and lowercased server-side."""
 
     promotion_id: UUID
+    employee_code: str | None = Field(None, max_length=80)
 
 
 class ApplyChargeRequest(BaseModel):
@@ -239,6 +243,9 @@ class PosOrderResponse(ORMModel):
     #: gets the auto promotion (if any) — the applied one is the `promotion`
     #: row in `order_discounts`.
     applied_coupon_promotion_id: UUID | None = None
+    #: The staff member whose employee code an `employee` coupon was selected
+    #: with, or null.
+    employee_code_user_id: UUID | None = None
     branch_id: UUID | None
     table_id: UUID | None
     device_id: UUID | None

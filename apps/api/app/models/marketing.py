@@ -111,6 +111,14 @@ class Promotion(Base, UUIDMixin, TimestampMixin, ScheduleMixin):
             "usage_limit IS NULL OR usage_limit > 0",
             name="ck_promotions_usage_limit_positive",
         ),
+        CheckConstraint(
+            "max_discount_amount IS NULL OR max_discount_amount > 0",
+            name="ck_promotions_max_discount_positive",
+        ),
+        CheckConstraint(
+            "employee_code_monthly_limit IS NULL OR employee_code_monthly_limit > 0",
+            name="ck_promotions_employee_limit_positive",
+        ),
     )
 
     name: Mapped[str] = mapped_column(String(150), nullable=False)
@@ -205,6 +213,27 @@ class Promotion(Base, UUIDMixin, TimestampMixin, ScheduleMixin):
     #: draft, an open check or a void never uses one up. Once the count reaches
     #: the limit, `auto_promotion_service` stops offering the promotion.
     usage_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: The most a percentage reward takes off one check, in AED: "20%, up to
+    #: 30". Null = uncapped. Applied only where the reward is one order-level
+    #: discount (no `category_ids`); the API refuses it on a category-scoped
+    #: promotion, where it would have to be shared out between lines.
+    max_discount_amount: Mapped[Any | None] = mapped_column(
+        Numeric(12, 2), nullable=True
+    )
+    #: A coupon that applies only with a staff member's personal code on the
+    #: check (`User.employee_code`, `Order.employee_code_user_id`). At a
+    #: `coupon_branch_ids` branch it runs in mode `employee` rather than
+    #: `coupon`: the register asks for the code instead of applying on a tap,
+    #: and a register build that predates the mode never offers it.
+    requires_employee_code: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false"
+    )
+    #: How many completed checks one staff code may discount per calendar
+    #: month (by business date). Null = unlimited. Counted from the orders
+    #: themselves, like `usage_limit`, so a void never uses one up.
+    employee_code_monthly_limit: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="true"
     )
@@ -238,14 +267,15 @@ class Promotion(Base, UUIDMixin, TimestampMixin, ScheduleMixin):
 
     def applies_at(
         self, branch_id: uuid.UUID | None
-    ) -> Literal["auto", "coupon"] | None:
-        """How this promotion runs at `branch_id`: `auto`, `coupon` or not at all."""
+    ) -> Literal["auto", "coupon", "employee"] | None:
+        """How this promotion runs at `branch_id`: `auto`, `coupon`, `employee`
+        (a coupon that needs a staff code) or not at all."""
         if branch_id is None:
             return None
         if branch_id in (self.auto_branch_ids or []):
             return "auto"
         if branch_id in (self.coupon_branch_ids or []):
-            return "coupon"
+            return "employee" if self.requires_employee_code else "coupon"
         return None
 
     def __repr__(self) -> str:
