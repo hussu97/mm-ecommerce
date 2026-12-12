@@ -1,3 +1,70 @@
+# Melting Moments MCP (admin + POS) — 2026-12-12
+
+Ask: an MCP server with every ability the admin console has, plus the POS API;
+easy and secure to connect; it acts *as a user* (like the console or the
+register); CLAUDE.md rules keep it in sync with the admin/POS APIs.
+
+## Design
+- **Remote MCP inside the API process** at `https://api.<domain>/mcp`
+  (Streamable HTTP, stateless JSON responses). No new container, no nginx
+  change, no new env var.
+- **OAuth 2.1 so connecting is "paste the URL, click Allow"**: protected-resource
+  + authorization-server metadata, open dynamic client registration, PKCE S256
+  only, public clients, refresh rotation with replay detection. The
+  authorization page is the **admin console** (`/mcp/authorize`), so sign-in is
+  whatever the console already does (password or passkey) — no second login.
+- **It is the user**: an MCP grant belongs to one staff account. Every tool call
+  is an in-process HTTP request to the real admin/POS route, carrying a
+  freshly minted 5-minute access token for that user. Same validation, same
+  `require(...)` permission checks, same audit rows. Nothing is reimplemented.
+- **Opaque, revocable tokens** stored hashed (`mcp_grants`). Cut off at once by:
+  revoking in Security → Connected apps, deactivating the user, a password
+  change, or removing the new `mcp.connect` permission from their role.
+- **Scopes `read` / `write`**: the user can connect read-only; `api_mutate` is
+  refused without `write`.
+- **Tools (progressive disclosure, scales to ~700 routes)**: `whoami`,
+  `search_operations`, `describe_operation`, `api_get` (readOnlyHint),
+  `api_mutate` (destructiveHint). Surfaces: `admin` (main app) and `pos`
+  (register app, built in-process from a shared factory).
+- **The surface is derived from the route tables**, not a hand list: staff-gated
+  routes + public reads are exposed; device-bound, credential (`/auth/*`) and
+  MCP's own routes are excluded by rule; anything else needs an explicit,
+  reasoned entry. A test fails when the admin console calls a route the MCP
+  does not expose (CLAUDE.md rule 12).
+
+## Backend
+- [x] `app/pos_app.py` factory; `pos_main` uses it
+- [x] models `mcp_clients`, `mcp_authorization_codes`, `mcp_grants` + migration 336
+- [x] `mcp.connect` permission
+- [x] `app/services/mcp/`: oauth_service, catalogue, dispatch, protocol
+- [x] routers: `/mcp`, `/oauth/{register,token,revoke}`, `/.well-known/*`,
+      `/api/v1/mcp/{authorize,connections}`
+- [x] tests: OAuth flow on real Postgres, protocol, catalogue policy, admin sync
+## Admin
+- [x] `/mcp/authorize` consent page; Security → Connected apps (list/revoke)
+- [x] regenerate `@mm/types`
+## Docs
+- [x] CLAUDE.md rule 12; `docs/mcp.md` (how to connect); no corrections, so no lessons
+
+## Review
+- Catalogue today: ~535 admin + ~243 POS operations exposed. Refused only by
+  rule: `/auth/*` and `/mcp/*` (credentials/consent), device-paired and
+  push-token routes, and 34 pinned customer/webhook/public writes.
+- `test_mcp_catalogue` proved itself during the build: when the console gained
+  the consent screen's calls, it failed until `/mcp/*` was classed as
+  credentials. A mutation (hiding `GET /branches`) also fails it, method-aware.
+- Verified: full API suite 5765 passed / 6 skipped on real Postgres; migration
+  336 up/down/up; ruff + format; OpenAPI + `@mm/types` fresh; admin tsc, lint
+  (no new warnings), 277 vitest, `next build`; a live uvicorn smoke of
+  discovery, registration and the 401 challenge.
+- Nothing to deploy beyond the normal pipeline: no env var, no nginx change
+  (`location /` already proxies `/mcp`, `/oauth`, `/.well-known`).
+- To turn on: grant `mcp.connect` to the roles that should connect (none by
+  default), then add the connector in Claude.
+- Known limits: audit rows show the user and Claude's egress IP but do not mark
+  the action as "via MCP"; files over ~7 MB can't go through MCP (nginx 10 MB
+  body cap after base64).
+
 # Employee discount codes (POS only) — 2026-12-10
 
 Ask: every staff member who signs in to the POS gets their own code (first

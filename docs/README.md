@@ -7,7 +7,7 @@ themselves live in [`../CLAUDE.md`](../CLAUDE.md).
 
 | Doc | What it is |
 |---|---|
-| [`../CLAUDE.md`](../CLAUDE.md) | **The canon.** Eleven system-design conventions plus the workflow rules. Read before changing anything. |
+| [`../CLAUDE.md`](../CLAUDE.md) | **The canon.** Twelve system-design conventions plus the workflow rules. Read before changing anything. |
 | [`system-shape.md`](system-shape.md) | How the pieces fit: four apps, one database, where a request goes and which layer owns what. |
 | [`architecture-audit-2026-08.md`](architecture-audit-2026-08.md) | The audit that produced the canon. Remediated — kept for the reasoning, and for its "what is healthy, do not fix" list. |
 | [`schema.md`](schema.md) | ER diagram for the thirteen core storefront tables. Not the whole schema; see the note at the top. |
@@ -34,6 +34,7 @@ themselves live in [`../CLAUDE.md`](../CLAUDE.md).
 
 | Doc | What it is |
 |---|---|
+| [`mcp.md`](mcp.md) | The Melting Moments MCP server: connecting Claude to the admin console and register API as yourself, how sign-in and permissions work, and how its tool surface stays in sync with the API (canon rule 12). |
 | [`claude-cloud-env.md`](claude-cloud-env.md) | Claude Code cloud environment for debugging prod from a phone: how the sandbox behaves, SSH over IAP, the GCP setup, troubleshooting. |
 
 ## Design

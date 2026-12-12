@@ -1,9 +1,10 @@
 # Agent instructions
 
 **The canon for this repository lives in [`CLAUDE.md`](CLAUDE.md). Read it
-before changing anything.** It carries the ten System Design Conventions —
+before changing anything.** It carries the System Design Conventions —
 order lifecycle, transactions, errors, permissions, email policy, DB statuses,
-migrations, TypeScript contracts, frontend fetch, money math — plus the
+migrations, TypeScript contracts, frontend fetch, money math, module layout,
+the MCP server — plus the
 workflow rules, the secret checklist and the pagination standard.
 
 This file is a pointer and nothing else, on purpose.

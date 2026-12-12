@@ -110,6 +110,36 @@ migrate it opportunistically.
     that returns it is invisible to everything that reads `app/schemas/` to
     learn the shape of the API, and there are 120 of them in `app/api/v1/`
     today.
+12. **The MCP server is the console and the register, not a third API.**
+    `https://api.<domain>/mcp` lets Claude act as a signed-in staff member
+    (see [`docs/mcp.md`](docs/mcp.md)). Every tool call is an in-process request
+    to the real admin or POS app, carrying a short-lived JWT for the person who
+    approved the connection — so permissions, validation, audit and side-effects
+    are the route's own, and there is nothing to keep in sync by hand. Keep it
+    that way:
+    - **Never put business logic in `app/services/mcp/`.** A rule that lives
+      there and not in the route is a rule the console and the iPad skip. If
+      Claude needs something the API cannot do, add the route (with
+      `require()`), and the MCP server has it on the next deploy.
+    - **The surface is derived, not listed.** `catalogue.classify()` exposes
+      every GET and every write behind a staff gate (`require`,
+      `get_admin_user`, `get_current_staff_user`) on both route tables. A new
+      staff route needs no MCP change. Never hand-write a tool per endpoint.
+    - **Exceptions carry a reason.** A write that checks permission inline
+      (`ensure(...)` in the body) is invisible to the classifier — add it to
+      `catalogue.INCLUDED` with why, or better, move the check into `require()`.
+      Hide something on purpose with `catalogue.EXCLUDED`, with why.
+    - **What stays out, by rule:** `/auth/*` and `/mcp/*` (credentials and
+      consent stay with a person), device-paired and push-token routes, and
+      customer self-service / webhooks (pinned in `CUSTOMER_AND_PUBLIC` in
+      `tests/unit/test_mcp_catalogue.py`, which fails on any new unexposed
+      write until it is accounted for).
+    - `test_mcp_catalogue.py` also reads `apps/admin` and fails if the console
+      calls a route — method included — the MCP server would refuse. That test
+      is the sync contract; do not weaken it to make a route pass.
+    - Connecting needs the `mcp.connect` permission (granted to no role by
+      default). A grant dies with deactivation, a password change, losing the
+      permission, or Disconnect under Security.
 
 ## Workflow Orchestration
 
