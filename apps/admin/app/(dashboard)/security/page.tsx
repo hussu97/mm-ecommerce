@@ -2,13 +2,14 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { startRegistration } from '@simplewebauthn/browser';
-import { ApiError, authApi } from '@/lib/api';
+import { ApiError, authApi, mcpApi, type McpConnection } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import type { AdminPasskey } from '@/lib/types';
 import { Button, Input, LoadError, Spinner } from '@/components/ui';
 import { DataTable, RowAction } from '@/components/ui/DataTable';
 import { useConfirm } from '@/components/ui/feedback';
 import { formatDate } from '@/lib/utils';
+import { holdsPermission } from '@/lib/nav';
 
 export default function SecurityPage() {
   const { user } = useAuth();
@@ -45,6 +46,44 @@ export default function SecurityPage() {
   useEffect(() => {
     loadPasskeys();
   }, [loadPasskeys]);
+
+  // Apps (Claude, over MCP) holding a grant to act as this account.
+  const [connections, setConnections] = useState<McpConnection[] | null>(null);
+  const canConnect = holdsPermission('mcp.connect', user);
+
+  const loadConnections = useCallback(async () => {
+    try {
+      setConnections(await mcpApi.connections());
+    } catch {
+      setConnections(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadConnections();
+  }, [loadConnections]);
+
+  async function disconnect(c: McpConnection) {
+    if (
+      !(await confirm({
+        title: `Disconnect ${c.client_name}?`,
+        message: 'It stops working immediately. Connecting it again needs your approval.',
+        confirmLabel: 'Disconnect',
+        danger: true,
+      }))
+    ) {
+      return;
+    }
+    setError('');
+    setSuccess('');
+    try {
+      await mcpApi.disconnect(c.id);
+      setSuccess(`${c.client_name} disconnected.`);
+      await loadConnections();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not disconnect.');
+    }
+  }
 
   async function addPasskey() {
     setSaving(true);
@@ -156,6 +195,37 @@ export default function SecurityPage() {
             <p className="py-10 text-center text-sm text-gray-400 font-body">No passkeys registered.</p>
           }
         />
+      )}
+
+      {(canConnect || (connections?.length ?? 0) > 0) && (
+        <div className="mt-8">
+          <div className="bg-white border border-gray-200 p-5 mb-4">
+            <h2 className="font-display text-lg text-gray-800">Connected apps</h2>
+            <p className="text-xs text-gray-400 font-body mt-1">
+              Claude can use the admin console and register API as you, with your permissions. Add the connector
+              in Claude and approve it here when asked. Changing your password disconnects every app.
+            </p>
+          </div>
+          {connections === null ? (
+            <LoadError message="Could not load connected apps." onRetry={() => void loadConnections()} />
+          ) : (
+            <DataTable<McpConnection>
+              columns={[
+                { header: 'App', priority: 'primary', render: (c) => c.client_name },
+                { header: 'Access', render: (c) => (c.scope.includes('write') ? 'Read & write' : 'Read-only') },
+                { header: 'Delivers to', render: (c) => c.redirect_host },
+                { header: 'Connected', render: (c) => formatDate(c.created_at) },
+                { header: 'Last Used', render: (c) => (c.last_used_at ? formatDate(c.last_used_at) : 'Never') },
+              ]}
+              rows={connections}
+              rowKey={(c) => c.id}
+              actions={(c) => <RowAction onClick={() => disconnect(c)}>Disconnect</RowAction>}
+              empty={
+                <p className="py-10 text-center text-sm text-gray-400 font-body">No apps connected.</p>
+              }
+            />
+          )}
+        </div>
       )}
     </div>
   );

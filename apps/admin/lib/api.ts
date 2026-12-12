@@ -16,7 +16,7 @@ import type {
   GrubOpsLocation,
   GrubOpsOrderList,
 } from './types';
-import type { Schemas } from '@mm/types';
+import type { Schemas, operations } from '@mm/types';
 import type {
   PublicKeyCredentialCreationOptionsJSON,
   PublicKeyCredentialRequestOptionsJSON,
@@ -270,6 +270,32 @@ export const authApi = {
   deletePasskey: (id: string) => api.delete<void>(`/auth/admin/passkeys/${id}`),
   logout: () => api.post<void>('/auth/logout', {}).catch(() => {}),
   me: () => api.get<User>('/auth/me'),
+};
+
+// ─── Claude (MCP) connections ────────────────────────────────────────────────
+//
+// The consent screen of the API's OAuth server and the list of apps acting as
+// this user. The authorization request travels as the query string Claude
+// sent; the API re-validates every field on both calls.
+
+// The query string is declared as FastAPI query parameters, so it lives on the
+// operation rather than among the named schemas.
+export type McpAuthorizationParams =
+  operations['preview_authorization_api_v1_mcp_authorize_get']['parameters']['query'];
+export type McpAuthorizationPreview = Schemas['McpAuthorizationPreview'];
+export type McpConnection = Schemas['McpConnectionResponse'];
+
+export const mcpApi = {
+  preview: (params: McpAuthorizationParams) =>
+    api.get<McpAuthorizationPreview>(`/mcp/authorize${buildQs(params)}`),
+  decide: (params: McpAuthorizationParams, approve: boolean, allowWrite: boolean) =>
+    api.post<Schemas['McpAuthorizationRedirect']>('/mcp/authorize', {
+      ...params,
+      approve,
+      allow_write: allowWrite,
+    }),
+  connections: () => api.get<McpConnection[]>('/mcp/connections'),
+  disconnect: (id: string) => api.delete<void>(`/mcp/connections/${id}`),
 };
 
 // ─── Categories ───────────────────────────────────────────────────────────────
