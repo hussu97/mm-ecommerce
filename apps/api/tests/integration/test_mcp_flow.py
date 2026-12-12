@@ -302,6 +302,25 @@ async def test_a_connection_acts_as_its_user_on_both_surfaces(make_user, Session
         )
         assert perms["isError"] is False
         assert "admin.settings.manage" in _payload(perms)["body"]
+        # The full URL path works too: the prefix is dropped once, not doubled.
+        prefixed = await _tool(
+            client,
+            access,
+            "api_get",
+            surface="pos",
+            path="/api/v1/staff/me/permissions",
+        )
+        assert prefixed["isError"] is False, prefixed
+        # An encoded slash cannot smuggle a second route past the one approved.
+        smuggled = await _tool(
+            client,
+            access,
+            "api_get",
+            surface="admin",
+            path="/orders/..%2F..%2Fauth%2Fme",
+        )
+        assert smuggled["isError"] is True
+        assert "plain path" in smuggled["content"][0]["text"]
 
         # A route the role does not cover is refused by the route itself.
         denied = await _tool(

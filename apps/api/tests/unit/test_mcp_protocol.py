@@ -178,3 +178,44 @@ async def test_a_read_only_connection_is_refused_before_anything_is_sent():
     )
     assert reply["result"]["isError"] is True
     assert "read-only" in reply["result"]["content"][0]["text"]
+
+
+# ─── Dispatch: the path approved is the path routed ──────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("given", "routed"),
+    [
+        ("/orders/MM-1001", "/orders/MM-1001"),
+        ("orders/MM-1001", "/orders/MM-1001"),
+        ("/api/v1/orders/MM-1001", "/orders/MM-1001"),
+        # Decoded once, so what `resolve` sees is what Starlette will route.
+        ("/products/caf%C3%A9", "/products/café"),
+        ("/products/a%2520b", "/products/a%20b"),
+    ],
+)
+def test_paths_are_canonicalised_before_they_are_approved(given, routed):
+    from app.services.mcp.dispatch import _canonical_path
+
+    assert _canonical_path(given) == routed
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/orders/..%2F..%2Fauth%2Fme",  # encoded slash + dot segments
+        "/orders/x/../../auth/me",  # httpx would fold these
+        "/orders/./x",
+        "/orders//x",
+        "/orders/x/",
+        "/orders/x%3Fy",  # `resolve` would cut at the decoded `?`
+        "/orders/x%23y",
+        "/orders/x%5C..",  # backslash
+        "/orders/x%0Ay",  # control character
+    ],
+)
+def test_paths_that_could_route_elsewhere_are_refused(path):
+    from app.services.mcp.dispatch import DispatchError, _canonical_path
+
+    with pytest.raises(DispatchError):
+        _canonical_path(path)

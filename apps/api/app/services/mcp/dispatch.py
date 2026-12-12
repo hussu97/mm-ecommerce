@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from functools import lru_cache
 from typing import Any
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, quote, unquote
 
 import httpx
 from fastapi import FastAPI, Request
@@ -129,6 +129,38 @@ def _decode_files(
     return out
 
 
+#: Characters RFC 3986 allows unescaped in a path. Everything else — `%`, `?`,
+#: `#`, spaces — is escaped on the way out.
+_PATH_SAFE = "/:@!$&'()*+,;=-._~"
+
+
+def _canonical_path(path: str) -> str:
+    """The path as the target app will route it: decoded once, `/api/v1`
+    dropped, refused if it is anything but plain segments.
+
+    `resolve` must approve the same string the router then matches. Starlette
+    routes on the *decoded* path and httpx folds `.`/`..` segments, so without
+    this `/orders/x%2Frefund` is approved as `GET /orders/{order_number}` and
+    lands on `/orders/x/refund`, and a dot segment can walk out of the route it
+    was approved for entirely.
+    """
+    decoded = unquote(path.strip())
+    # `?` and `#` here were percent-encoded (the query is split off before):
+    # `resolve` would cut the path at them, and the router would not.
+    if any(ord(ch) < 0x20 or ch in "\\?#" for ch in decoded):
+        raise DispatchError("The path contains characters a route never has")
+    decoded = "/" + decoded.lstrip("/")
+    if decoded == API_PREFIX or decoded.startswith(API_PREFIX + "/"):
+        decoded = decoded[len(API_PREFIX) :] or "/"
+    segments = decoded.split("/")[1:]
+    if any(seg in ("", ".", "..") for seg in segments) and decoded != "/":
+        raise DispatchError(
+            f"{path!r} is not a plain path: no empty, '.' or '..' segments, and "
+            "no encoded '/'"
+        )
+    return decoded
+
+
 def _clean_query(query: dict[str, Any] | None) -> dict[str, Any]:
     clean: dict[str, Any] = {}
     for key, value in (query or {}).items():
@@ -198,6 +230,7 @@ async def call(
             **{k: v[0] if len(v) == 1 else v for k, v in merged.items()},
             **(query or {}),
         }
+    path = _canonical_path(path)
     op, allowed = catalogue.resolve(surface, method, path)
     if op is None:
         if allowed:
@@ -253,7 +286,11 @@ async def call(
         transport=transport, base_url=f"http://{_host_for(surface, origin)}"
     ) as client:
         response = await client.request(
-            op.method, API_PREFIX + "/" + path.lstrip("/"), **kwargs
+            # Re-escaped, so the target decodes it back to exactly the string
+            # `resolve` matched: a `%2F` sent here arrives as `%2F`, never `/`.
+            op.method,
+            API_PREFIX + quote(path, safe=_PATH_SAFE),
+            **kwargs,
         )
     parsed, truncated = _read_body(response)
     logger.info("MCP %s as user %s -> %s", op.key, user.id, response.status_code)
