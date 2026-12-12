@@ -87,6 +87,12 @@ export function Turnstile({
     widgetId.current = window.turnstile!.render(holder.current, {
       sitekey: SITE_KEY,
       theme,
+      // Hidden unless Cloudflare needs the visitor to click something. The
+      // widget must be in Managed mode for that click to be possible at all:
+      // in Invisible mode a visitor Cloudflare is unsure about simply never
+      // gets a token, which is how iPhone customers were locked out of phone
+      // verification and signup in December 2026.
+      appearance: 'interaction-only',
       callback: (token: string) => emit.current(token),
       // A solution is single-use and expires. Clearing the token on both means
       // the form asks again rather than submitting something already spent,

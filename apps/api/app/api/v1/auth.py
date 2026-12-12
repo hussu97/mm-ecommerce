@@ -62,6 +62,7 @@ from app.core.security import (
     verify_password,
 )
 from app.models import AdminPasskey, User, WebAuthnChallenge
+from app.models.order import Order, OrderStatusEnum
 from app.models.refresh_token import RefreshToken
 from app.schemas.user import (
     GuestSessionRequest,
@@ -427,6 +428,43 @@ async def _require_human(request: Request, token: str | None) -> None:
     )
 
 
+#: An order in one of these states was really placed — paid online, or
+#: confirmed for cash on delivery — and has not been undone.
+_PLACED_ORDER_STATUSES = (
+    OrderStatusEnum.CONFIRMED,
+    OrderStatusEnum.ARRIVED_AT_POS,
+    OrderStatusEnum.PACKED,
+    OrderStatusEnum.OUT_FOR_DELIVERY,
+    OrderStatusEnum.DELIVERED,
+)
+
+
+async def _ordered_as(db: AsyncSession, caller: User | None, email: str) -> bool:
+    """
+    Whether this session has just placed a real order under this email.
+
+    The order-confirmation page offers to turn the guest who just bought
+    something into an account, and it has no Turnstile widget — so with the
+    check switched on, every one of those signups was refused as a bot ("no
+    token supplied", 2026-12-11 and -12). A session holding a confirmed order
+    for the address it is signing up has proved more than a bot check can: the
+    abuse Turnstile is here for was harvested addresses, one signup each, and
+    nobody harvests an address by buying a cake for it.
+    """
+    if caller is None:
+        return False
+    found = await db.execute(
+        select(Order.id)
+        .where(
+            Order.user_id == caller.id,
+            func.lower(Order.email) == email.lower(),
+            Order.status.in_(_PLACED_ORDER_STATUSES),
+        )
+        .limit(1)
+    )
+    return found.scalar_one_or_none() is not None
+
+
 @router.post(
     "/register",
     response_model=TokenResponse,
@@ -439,8 +477,10 @@ async def register(
     response: Response,
     body: UserCreate,
     db: AsyncSession = Depends(get_db),
+    current_user: User | None = Depends(get_optional_user),
 ) -> TokenResponse:
-    await _require_human(request, body.turnstile_token)
+    if not await _ordered_as(db, current_user, body.email):
+        await _require_human(request, body.turnstile_token)
 
     result = await db.execute(select(User).where(User.email == body.email.lower()))
     if result.scalar_one_or_none():

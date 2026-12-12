@@ -195,3 +195,61 @@ async def test_phone_verification_is_not_behind_turnstile(monkeypatch):
 
     assert result.phone == "+971501234567"
     assert challenged == [], "verify-phone asked for a Turnstile token again"
+
+
+async def test_a_guest_who_just_ordered_can_sign_up_without_turnstile(monkeypatch):
+    """
+    Regression, 2026-12-12. The order-confirmation page offers the guest who just
+    bought something an account, and it renders no Turnstile widget — so every
+    one of those signups was refused as a bot. A session holding a confirmed
+    order for the very address it is registering is exempt; anyone else is
+    still asked.
+    """
+    from types import SimpleNamespace
+
+    from app.api.v1 import auth
+    from app.schemas.user import UserCreate
+
+    monkeypatch.setattr(settings, "TURNSTILE_SECRET_KEY", FAIL)
+    challenged: list[str] = []
+
+    async def spy(_request, _token):
+        challenged.append("challenged")
+
+    class Stop(Exception):
+        """Raised by the fake DB the moment the route moves past the check."""
+
+    class FakeDB:
+        async def execute(self, *_a, **_k):
+            raise Stop
+
+    monkeypatch.setattr(auth, "_require_human", spy)
+    request = SimpleNamespace(client=SimpleNamespace(host="203.0.113.7"), headers={})
+    body = UserCreate(email="buyer@example.com", password="correct-horse-1")
+
+    async def attempt(ordered: bool) -> None:
+        async def fake_ordered_as(_db, _caller, _email):
+            return ordered
+
+        monkeypatch.setattr(auth, "_ordered_as", fake_ordered_as)
+        with pytest.raises(Stop):
+            await auth.register.__wrapped__(
+                request=request,
+                response=SimpleNamespace(),
+                body=body,
+                db=FakeDB(),
+                current_user=SimpleNamespace(id="guest"),
+            )
+
+    await attempt(ordered=True)
+    assert challenged == [], "a customer who just ordered was asked for Turnstile"
+
+    await attempt(ordered=False)
+    assert challenged == ["challenged"], "a signup with no order must still be asked"
+
+
+async def test_ordered_as_needs_a_caller():
+    """No session, no order to point at — the check must not even query."""
+    from app.api.v1 import auth
+
+    assert await auth._ordered_as(None, None, "buyer@example.com") is False

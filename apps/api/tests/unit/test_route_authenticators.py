@@ -66,7 +66,6 @@ PUBLIC: set[tuple[str, str]] = {
     ("GET", "/health"),
     ("GET", "/health/integrations"),
     # ── Auth: you cannot hold a token before you have one ────────────────────
-    ("POST", "/register"),
     ("POST", "/login"),
     ("POST", "/logout"),
     ("POST", "/refresh"),

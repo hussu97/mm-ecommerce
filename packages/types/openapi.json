@@ -53021,6 +53021,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
         "summary": "Create a new user account",
         "tags": [
           "Authentication"
