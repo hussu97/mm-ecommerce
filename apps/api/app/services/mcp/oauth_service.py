@@ -36,6 +36,7 @@ import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Literal
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from sqlalchemy import delete, exists, func, select, update
@@ -63,7 +64,7 @@ __all__ = [
     "deny_redirect",
     "end_grants_not_permitted",
     "exchange_code",
-    "is_known_claude_redirect",
+    "redirect_kind",
     "list_connections",
     "refresh",
     "register_client",
@@ -323,10 +324,22 @@ def _redirect_matches(registered: str, presented: str) -> bool:
     return (a.path, a.query) == (b.path, b.query)
 
 
-def is_known_claude_redirect(uri: str) -> bool:
-    parts = urlsplit(uri)
-    host = parts.hostname or ""
-    return _is_loopback(host) or host in _CLAUDE_HOSTS
+RedirectKind = Literal["claude", "this_computer", "other"]
+
+
+def redirect_kind(uri: str) -> RedirectKind:
+    """Who receives the code, for the consent screen.
+
+    ``this_computer`` is kept apart from ``claude`` on purpose: a loopback
+    redirect is what Claude Code uses, but it is equally what any program on
+    the person's machine would use, and the name it registered proves nothing.
+    """
+    host = urlsplit(uri).hostname or ""
+    if host in _CLAUDE_HOSTS:
+        return "claude"
+    if _is_loopback(host):
+        return "this_computer"
+    return "other"
 
 
 async def register_client(

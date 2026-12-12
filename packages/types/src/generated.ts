@@ -18461,10 +18461,13 @@ export interface components {
             can_connect: boolean;
             /** Client Name */
             client_name: string;
-            /** Known Client */
-            known_client: boolean;
             /** Redirect Host */
             redirect_host: string;
+            /**
+             * Redirect Kind
+             * @enum {string}
+             */
+            redirect_kind: "claude" | "this_computer" | "other";
             /** User Email */
             user_email: string;
             /** Write Requested */

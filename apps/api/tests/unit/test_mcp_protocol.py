@@ -72,14 +72,15 @@ def test_s256_matches_rfc_7636_appendix_b():
     assert oauth_service._s256(verifier) == expected.rstrip(b"=").decode()
 
 
-def test_claude_hosts_are_known_and_others_are_not():
-    assert oauth_service.is_known_claude_redirect(
-        "https://claude.ai/api/mcp/auth_callback"
-    )
-    assert oauth_service.is_known_claude_redirect("http://localhost:1234/cb")
-    assert not oauth_service.is_known_claude_redirect(
-        "https://claude.ai.evil.example/cb"
-    )
+def test_redirects_are_told_apart_for_the_consent_screen():
+    kind = oauth_service.redirect_kind
+    assert kind("https://claude.ai/api/mcp/auth_callback") == "claude"
+    # A loopback listener is Claude Code — or any other program on the machine,
+    # so it is not reported as Claude.
+    assert kind("http://localhost:1234/cb") == "this_computer"
+    assert kind("http://127.0.0.1:1234/cb") == "this_computer"
+    assert kind("http://[::1]:1234/cb") == "this_computer"
+    assert kind("https://claude.ai.evil.example/cb") == "other"
 
 
 def test_scope_defaults_to_both_when_the_client_asks_for_nothing():

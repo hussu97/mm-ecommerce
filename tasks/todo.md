@@ -61,9 +61,50 @@ register); CLAUDE.md rules keep it in sync with the admin/POS APIs.
   (`location /` already proxies `/mcp`, `/oauth`, `/.well-known`).
 - To turn on: grant `mcp.connect` to the roles that should connect (none by
   default), then add the connector in Claude.
-- Known limits: audit rows show the user and Claude's egress IP but do not mark
-  the action as "via MCP"; files over ~7 MB can't go through MCP (nginx 10 MB
-  body cap after base64).
+- Known limit: files over ~7 MB can't go through MCP (nginx 10 MB body cap
+  after base64).
+
+## Deep audit before main (three independent reviewers + fixes)
+Fixed:
+- [x] Path smuggling: encoded `/`, dot segments and `#` let `resolve()` approve
+  one route while another ran (proved reaching `POST /devices/pair`).
+  `dispatch.canonical_path`, fuzzed on ~15k paths.
+- [x] Console `PUT /staff` password change / `is_active=false` left sessions and
+  MCP connections alive (pre-existing for sessions). Now ends both; role edits
+  end connections that lost `mcp.connect`.
+- [x] Revocation was a pause: restoring the permission revived old connections.
+  Ended now means `revoked_at`.
+- [x] Refresh reuse detection only saw one rotation back → `mcp_spent_refresh_tokens`;
+  a 30 s grace window so two parallel refreshes don't revoke (RFC 9700 §4.14.2).
+- [x] Code exchange after a password change; code replay revoking forever;
+  optional audience binding; missing `iss` (RFC 9207); `public_origin` scheme.
+- [x] Credential minting through exposed routes (staff password/PIN, pairing
+  codes): `act` claim + `ensure_person`, pairing codes masked, audit `via`, and
+  a catalogue test that fails on a new credential-accepting route without it
+  (mutation-tested).
+- [x] Consent: write never pre-ticked and only offered/granted when requested;
+  "approve only if you just clicked Connect"; loopback redirects get their own
+  warning (`redirect_kind`, was counted as Claude); preview sends the exact
+  query decide sends.
+- [x] Registration growth: GC of unused clients, hourly cap, ≤5 redirect URIs.
+- [x] Transport: protocol-version check, batch rules, 240/min per connection,
+  60 s timeout, JSON-safe truncation at ~40k chars, Idempotency-Key passthrough,
+  non-ASCII client names, POS surface needs `pos.register.access`,
+  catalogue built off the event loop; `sentry-debug` and `counter/promote` excluded.
+- [x] Search ranking, `describe_operation` (schema expansion, cycles), JSON-RPC
+  conformance.
+
+Accepted / open (route-level, not MCP's to fix — rule 12):
+- POS routes that trust `branch_id`/`device_id` from the body (`open_till`,
+  `open_order` without a branch-membership check) are reachable by anyone with
+  the permission, console or iPad or MCP alike.
+- Some GETs write (stamps, lazy creation); a read-only connection can trigger them.
+- OAuth endpoint rate limits are per address, and every Claude user shares the
+  connector egress.
+- No admin screen to revoke another user's connections (deactivate or remove
+  the permission does it).
+- Roles POST/PUT are exposed, bounded by `assert_no_escalation`.
+- First catalogue build costs ~64 MB per process.
 
 # Employee discount codes (POS only) — 2026-12-10
 

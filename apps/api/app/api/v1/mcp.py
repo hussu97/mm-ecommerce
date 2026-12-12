@@ -135,7 +135,7 @@ async def preview_authorization(
     return McpAuthorizationPreview(
         client_name=client.client_name,
         redirect_host=urlsplit(params.redirect_uri).netloc,
-        known_client=oauth_service.is_known_claude_redirect(params.redirect_uri),
+        redirect_kind=oauth_service.redirect_kind(params.redirect_uri),
         write_requested=oauth_service.write_requested(params.scope),
         can_connect=oauth_service.user_may_connect(user),
         user_email=user.email,

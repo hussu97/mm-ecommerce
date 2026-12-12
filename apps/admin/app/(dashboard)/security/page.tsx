@@ -48,14 +48,17 @@ export default function SecurityPage() {
   }, [loadPasskeys]);
 
   // Apps (Claude, over MCP) holding a grant to act as this account.
-  const [connections, setConnections] = useState<McpConnection[] | null>(null);
+  const [connections, setConnections] = useState<McpConnection[]>([]);
+  const [connectionsState, setConnectionsState] = useState<'loading' | 'failed' | 'ready'>('loading');
   const canConnect = holdsPermission('mcp.connect', user);
 
   const loadConnections = useCallback(async () => {
+    setConnectionsState('loading');
     try {
       setConnections(await mcpApi.connections());
+      setConnectionsState('ready');
     } catch {
-      setConnections(null);
+      setConnectionsState('failed');
     }
   }, []);
 
@@ -197,7 +200,7 @@ export default function SecurityPage() {
         />
       )}
 
-      {(canConnect || (connections?.length ?? 0) > 0) && (
+      {(canConnect || connections.length > 0) && (
         <div className="mt-8">
           <div className="bg-white border border-gray-200 p-5 mb-4">
             <h2 className="font-display text-lg text-gray-800">Connected apps</h2>
@@ -206,7 +209,11 @@ export default function SecurityPage() {
               in Claude and approve it here when asked. Changing your password disconnects every app.
             </p>
           </div>
-          {connections === null ? (
+          {connectionsState === 'loading' ? (
+            <div className="flex justify-center py-10">
+              <Spinner />
+            </div>
+          ) : connectionsState === 'failed' ? (
             <LoadError message="Could not load connected apps." onRetry={() => void loadConnections()} />
           ) : (
             <DataTable<McpConnection>

@@ -31,6 +31,7 @@ SUBPACKAGES = {
     "delivery",
     "grubops",
     "inventory",
+    "mcp",
     "orders",
     "payments",
     "people",

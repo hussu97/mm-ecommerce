@@ -178,7 +178,7 @@ async def _connect(
         "/api/v1/mcp/authorize", params=params, headers=_console(user)
     )
     assert preview.status_code == 200, preview.text
-    assert preview.json()["known_client"] is True
+    assert preview.json()["redirect_kind"] == "claude"
 
     decision = await client.post(
         "/api/v1/mcp/authorize",

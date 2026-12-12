@@ -286,8 +286,12 @@ export type McpAuthorizationPreview = Schemas['McpAuthorizationPreview'];
 export type McpConnection = Schemas['McpConnectionResponse'];
 
 export const mcpApi = {
+  // Not buildQs: it trims and drops empty values, and the preview must judge
+  // exactly the request that decide() will send.
   preview: (params: McpAuthorizationParams) =>
-    api.get<McpAuthorizationPreview>(`/mcp/authorize${buildQs(params)}`),
+    api.get<McpAuthorizationPreview>(
+      `/mcp/authorize?${new URLSearchParams(params as Record<string, string>).toString()}`,
+    ),
   decide: (params: McpAuthorizationParams, approve: boolean, allowWrite: boolean) =>
     api.post<Schemas['McpAuthorizationRedirect']>('/mcp/authorize', {
       ...params,

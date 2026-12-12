@@ -99,9 +99,9 @@ migrate it opportunistically.
     re-exporting the vectors and bumping `ENGINE_VERSION` in lockstep with the
     app. No other client-side money formula is sanctioned by this.
 11. **Module layout**: a service lives in the subpackage for its domain —
-    `catalog`, `couriers`, `delivery`, `grubops`, `inventory`, `orders`,
-    `payments`, `pos`, or `providers` for a client that speaks somebody else's
-    protocol. Each carries a docstring saying what belongs in it; read that
+    `catalog`, `couriers`, `delivery`, `grubops`, `inventory`, `mcp`, `orders`,
+    `payments`, `people`, `pos`, or `providers` for a client that speaks
+    somebody else's protocol. Each carries a docstring saying what belongs in it; read that
     before adding to the two dozen genuinely cross-cutting modules still at
     `app/services/` root. `app/services/__init__.py` exports nothing, so there
     is one way to import a service and the import line says which part of the
@@ -137,9 +137,19 @@ migrate it opportunistically.
     - `test_mcp_catalogue.py` also reads `apps/admin` and fails if the console
       calls a route — method included — the MCP server would refuse. That test
       is the sync contract; do not weaken it to make a route pass.
-    - Connecting needs the `mcp.connect` permission (granted to no role by
-      default). A grant dies with deactivation, a password change, losing the
-      permission, or Disconnect under Security.
+    - **Credentials stay with a person, inside exposed routes too.** The
+      tokens MCP mints carry an RFC 8693 `act` claim. A route that sets a
+      password or PIN, or reveals a pairing code, calls
+      `permissions.ensure_person(request, ...)`, which refuses a delegated
+      token; the audit log records the app as `changes.via`.
+      `test_mcp_catalogue.py` fails on an exposed route whose body accepts a
+      credential field and never calls it.
+    - Connecting needs the `mcp.connect` permission. No role has it by
+      default, but console admins (`is_admin`) and super-admin roles hold every
+      permission, so they can connect without a grant. A connection ends
+      (revoked, not paused, so restoring access does not revive it) on
+      deactivation, a password change, losing the permission, or Disconnect
+      under Security.
 
 ## Workflow Orchestration
 

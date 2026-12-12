@@ -23305,12 +23305,17 @@
             "title": "Client Name",
             "type": "string"
           },
-          "known_client": {
-            "title": "Known Client",
-            "type": "boolean"
-          },
           "redirect_host": {
             "title": "Redirect Host",
+            "type": "string"
+          },
+          "redirect_kind": {
+            "enum": [
+              "claude",
+              "this_computer",
+              "other"
+            ],
+            "title": "Redirect Kind",
             "type": "string"
           },
           "user_email": {
@@ -23325,7 +23330,7 @@
         "required": [
           "client_name",
           "redirect_host",
-          "known_client",
+          "redirect_kind",
           "write_requested",
           "can_connect",
           "user_email"

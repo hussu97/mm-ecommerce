@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -29,8 +30,10 @@ class McpAuthorizationPreview(BaseModel):
     client_name: str
     #: Where the code will be delivered — the fact that decides who gets access.
     redirect_host: str
-    #: Claude's own hosts or this machine. Anything else gets a warning.
-    known_client: bool
+    #: ``claude``: one of Claude's own hosts. ``this_computer``: a loopback
+    #: listener — Claude Code, or any other program on the person's machine.
+    #: ``other``: anyone else. The page words its warning from this.
+    redirect_kind: Literal["claude", "this_computer", "other"]
     write_requested: bool
     #: False when the person's role lacks `mcp.connect`; the page says so and
     #: offers only Deny.
