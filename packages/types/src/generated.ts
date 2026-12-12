@@ -6207,6 +6207,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mcp/authorize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview an MCP connection request (consent screen) */
+        get: operations["preview_authorization_api_v1_mcp_authorize_get"];
+        put?: never;
+        /** Approve or deny an MCP connection request */
+        post: operations["decide_authorization_api_v1_mcp_authorize_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mcp/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List my connected MCP apps */
+        get: operations["list_connections_api_v1_mcp_connections_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mcp/connections/{connection_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Disconnect one of my MCP apps */
+        delete: operations["revoke_connection_api_v1_mcp_connections__connection_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/menu-groups": {
         parameters: {
             query?: never;
@@ -18373,6 +18425,80 @@ export interface components {
              * @enum {string}
              */
             status: "pin_pending" | "awaiting_return" | "received" | "not_returning";
+        };
+        /** McpAuthorizationDecision */
+        McpAuthorizationDecision: {
+            /**
+             * Allow Write
+             * @default false
+             */
+            allow_write: boolean;
+            /** Approve */
+            approve: boolean;
+            /** Client Id */
+            client_id: string;
+            /** Code Challenge */
+            code_challenge: string;
+            /** Code Challenge Method */
+            code_challenge_method: string;
+            /** Redirect Uri */
+            redirect_uri: string;
+            /** Resource */
+            resource?: string | null;
+            /** Response Type */
+            response_type: string;
+            /** Scope */
+            scope?: string | null;
+            /** State */
+            state?: string | null;
+        };
+        /**
+         * McpAuthorizationPreview
+         * @description What the consent screen shows before the person decides.
+         */
+        McpAuthorizationPreview: {
+            /** Can Connect */
+            can_connect: boolean;
+            /** Client Name */
+            client_name: string;
+            /** Known Client */
+            known_client: boolean;
+            /** Redirect Host */
+            redirect_host: string;
+            /** User Email */
+            user_email: string;
+            /** Write Requested */
+            write_requested: boolean;
+        };
+        /**
+         * McpAuthorizationRedirect
+         * @description Where to send the browser: back to the client with a code, or with
+         *     `error=access_denied`.
+         */
+        McpAuthorizationRedirect: {
+            /** Redirect To */
+            redirect_to: string;
+        };
+        /** McpConnectionResponse */
+        McpConnectionResponse: {
+            /** Client Name */
+            client_name: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Last Used At */
+            last_used_at: string | null;
+            /** Redirect Host */
+            redirect_host: string;
+            /** Scope */
+            scope: string;
         };
         /**
          * MenuGroupClone
@@ -39004,6 +39130,126 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["LegalEntityResponse"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_authorization_api_v1_mcp_authorize_get: {
+        parameters: {
+            query: {
+                response_type: string;
+                client_id: string;
+                redirect_uri: string;
+                code_challenge: string;
+                code_challenge_method: string;
+                state?: string | null;
+                scope?: string | null;
+                resource?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpAuthorizationPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    decide_authorization_api_v1_mcp_authorize_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpAuthorizationDecision"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpAuthorizationRedirect"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_connections_api_v1_mcp_connections_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpConnectionResponse"][];
+                };
+            };
+        };
+    };
+    revoke_connection_api_v1_mcp_connections__connection_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

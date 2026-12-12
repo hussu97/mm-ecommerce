@@ -33,6 +33,7 @@ from app.api.v1.devices import (
     get_current_device,
     get_heartbeat_device,
 )
+from app.api.v1.mcp import get_mcp_principal
 from app.core.deps import (
     get_admin_user,
     get_current_active_user,
@@ -57,6 +58,8 @@ ACCEPTED = {
     get_heartbeat_device,
     authenticate_device,
     _require_push_token,
+    # The MCP endpoint: an opaque MCP access token resolved to its user.
+    get_mcp_principal,
 }
 
 #: Never-authenticated by design. Kept tight; each entry is public for a reason.
@@ -112,6 +115,20 @@ PUBLIC: set[tuple[str, str]] = {
     ("POST", "/noon-send"),
     ("POST", "/noon-send/tracking"),
     ("POST", "/slider"),
+    # ── MCP: OAuth discovery and the authorization server (RFC 9728/8414/
+    #    7591/6749/7009). The credential is the PKCE-bound code or the refresh
+    #    token in the body; registering grants nothing. `/register` here is the
+    #    MCP client registration at `/oauth/register` — the storefront's
+    #    `/auth/register` declares `get_optional_user` and does not need this.
+    ("GET", "/.well-known/oauth-protected-resource"),
+    ("GET", "/.well-known/oauth-protected-resource/mcp"),
+    ("GET", "/.well-known/oauth-authorization-server"),
+    ("POST", "/register"),
+    ("POST", "/token"),
+    ("POST", "/revoke"),
+    # The stateless MCP endpoint's 405s: no stream to open, no session to end.
+    ("GET", "/mcp"),
+    ("DELETE", "/mcp"),
 }
 
 

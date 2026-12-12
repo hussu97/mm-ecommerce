@@ -119,6 +119,14 @@ PERMISSION_GROUPS: dict[str, list[tuple[str, str]]] = {
         ("admin.payments.manage", "Manage payment gateways"),
         ("admin.logs.read", "View the audit, email and webhook logs"),
         ("admin.data.manage", "Import and export data"),
+        # Connecting an AI assistant is a decision about the person, not the
+        # data: the connection can only ever do what this role already allows
+        # (every MCP call runs through the same routes and checks), so this
+        # gates *whether* Claude may act as them, never *what* it may touch.
+        (
+            "mcp.connect",
+            "Connect Claude (MCP) to act as you, within your own permissions",
+        ),
     ],
     "Cashier app": [
         ("pos.register.access", "Access the cash register"),

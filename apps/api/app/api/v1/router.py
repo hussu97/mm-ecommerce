@@ -69,6 +69,7 @@ from .marketing import (
     promotion_usage_router,
     promotions_router,
 )
+from .mcp import router as mcp_router
 from .menu_groups import router as menu_groups_router
 from .menus import router as menus_router
 from .modifiers import router as modifiers_router
@@ -159,6 +160,9 @@ api_router.include_router(users_router, prefix="/users", tags=["Users"])
 api_router.include_router(bulk_router, prefix="/bulk", tags=["Bulk"])
 api_router.include_router(export_router, prefix="/export", tags=["Export"])
 api_router.include_router(i18n_router, prefix="/i18n", tags=["i18n"])
+# The console's side of the MCP server: consent screen and connected apps. The
+# MCP endpoint and the OAuth server are mounted at the root in `app.main`.
+api_router.include_router(mcp_router, prefix="/mcp", tags=["MCP"])
 api_router.include_router(cms_router, prefix="/cms", tags=["CMS"])
 api_router.include_router(
     custom_order_enquiries_router, prefix="/custom-orders", tags=["Custom Orders"]

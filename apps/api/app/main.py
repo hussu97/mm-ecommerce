@@ -4,6 +4,7 @@ import logging
 
 from fastapi import Depends, FastAPI
 
+from app.api.v1.mcp import mcp_endpoint_router, oauth_router, wellknown_router
 from app.api.v1.router import api_router
 from app.app_setup import (
     add_system_endpoints,
@@ -56,6 +57,12 @@ configure(
 # ---------------------------------------------------------------------------
 
 app.include_router(api_router, prefix="/api/v1")
+
+# The MCP server (Claude connected as a staff member — `app.services.mcp`). At
+# the root: clients derive these addresses from the server URL and the issuer.
+app.include_router(mcp_endpoint_router)
+app.include_router(oauth_router, prefix="/oauth")
+app.include_router(wellknown_router)
 
 
 @app.post(
