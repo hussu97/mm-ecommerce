@@ -21,10 +21,11 @@ from sqlalchemy import true as sa_true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import ConflictError, NotFoundError
+from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.core.money import money
 from app.models.base import utcnow
 from app.models.branch import Branch, branch_joined_loads
+from app.models.device import Device, DeviceStatusEnum
 from app.models.order import Order, OrderItem
 from app.models.payment_method import PaymentMethod
 from app.models.pos_order import OrderPayment, PosOrderStatusEnum
@@ -47,6 +48,7 @@ __all__ = [
     "handover_on_device",
     "open_till",
     "open_till_on_device",
+    "require_register_at_branch",
     "restamp_closed_till",
 ]
 
@@ -82,6 +84,29 @@ async def open_till_on_device(
         .scalars()
         .first()
     )
+
+
+async def require_register_at_branch(
+    db: AsyncSession, device_id: uuid.UUID | None, branch: Branch
+) -> None:
+    """Refuse a till on a terminal that is not one of *branch*'s paired registers.
+
+    The device id arrives in the request body, and opening a till on a device
+    first hands over whatever till is open there — closing another cashier's
+    shift on the caller's count. So the id must name a register that is paired
+    (not a spare row, not disabled) and belongs to the branch the till is for:
+    a cashier at one shop cannot close a till at another by quoting its iPad.
+    No device (an older build) is still allowed; there is nothing to hand over.
+    """
+    if device_id is None:
+        return
+    device = await db.get(Device, device_id)
+    if device is None or device.branch_id != branch.id:
+        raise ForbiddenError("This device is not a register at this branch")
+    if device.status != DeviceStatusEnum.USED.value:
+        raise ForbiddenError(
+            "This device is not paired as a register. Pair it in Terminals first."
+        )
 
 
 async def handover_on_device(

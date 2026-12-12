@@ -95,9 +95,12 @@ Fixed:
   conformance.
 
 Accepted / open (route-level, not MCP's to fix — rule 12):
-- POS routes that trust `branch_id`/`device_id` from the body (`open_till`,
-  `open_order` without a branch-membership check) are reachable by anyone with
-  the permission, console or iPad or MCP alike.
+- [x] `open_till` (fixed 2026-12-12): the caller must be assigned to the branch
+  and the device must be one of its paired registers, both checked before the
+  handover. Prod check first: all 93 tills of the last 30 days met both rules,
+  and no active register user lacks a branch, so nobody is locked out.
+  `tests/integration/test_till_open_scope.py`, mutation-tested.
+- `open_order` still has no branch-membership check (open).
 - Some GETs write (stamps, lazy creation); a read-only connection can trigger them.
 - OAuth endpoint rate limits are per address, and every Claude user shares the
   connector egress.

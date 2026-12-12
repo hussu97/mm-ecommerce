@@ -24,6 +24,7 @@ from app.schemas.pos import (
     TillResponse,
 )
 from app.services import audit_service, crud_service
+from app.services.inventory.access_service import assert_branch_access
 from app.services.pos import till_service
 
 router = APIRouter()
@@ -89,6 +90,12 @@ async def open_till(
     user: User = Depends(require("pos.register.access")),
 ):
     branch = await crud_service.get_or_404(db, Branch, data.branch_id)
+    # Both before the handover below, which closes whatever till is open on the
+    # device: the caller must work at this branch, and the device must be one of
+    # its paired registers. Without them, anyone with register access could open
+    # a till at any shop, or close another cashier's shift by quoting its iPad.
+    await assert_branch_access(db, user, branch.id)
+    await till_service.require_register_at_branch(db, data.device_id, branch)
 
     # A shift change on a shared terminal: the cashier who left this iPad open
     # has their till closed on the count the incoming one just made, before that
