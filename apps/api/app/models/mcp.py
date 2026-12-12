@@ -125,12 +125,6 @@ class McpGrant(UUIDMixin, Base):
     refresh_token_hash: Mapped[str] = mapped_column(
         String(64), unique=True, nullable=False
     )
-    #: The refresh token this pair replaced. Presented again, it can only be a
-    #: copy — the legitimate client already holds its successor — so the whole
-    #: grant is revoked, the same reuse rule `/auth/refresh` applies.
-    previous_refresh_hash: Mapped[str | None] = mapped_column(
-        String(64), nullable=True, index=True
-    )
     refresh_expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
@@ -146,3 +140,24 @@ class McpGrant(UUIDMixin, Base):
     @property
     def can_write(self) -> bool:
         return "write" in self.scope.split()
+
+
+class McpSpentRefreshToken(UUIDMixin, Base):
+    """A refresh token a connection has already rotated past.
+
+    Presented again after the grace window it can only be a copy — the client
+    holds its successor — so the connection is revoked. Every spent token is
+    kept (for the token's own lifetime, then purged), not just the last one: a
+    thief who rotates a stolen token twice must not make the original harmless.
+    """
+
+    __tablename__ = "mcp_spent_refresh_tokens"
+
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    grant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("mcp_grants.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    spent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

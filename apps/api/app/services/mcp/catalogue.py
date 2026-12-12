@@ -78,7 +78,17 @@ _DEVICE_DEPS = {get_current_device, get_heartbeat_device, authenticate_device}
 _USER_DEPS = {get_current_user, get_current_active_user}
 
 #: Routes excluded by name: `(surface, METHOD, path-without-/api/v1) → reason`.
-EXCLUDED: dict[tuple[str, str, str], str] = {}
+EXCLUDED: dict[tuple[str, str, str], str] = {
+    ("admin", "POST", "/sentry-debug"): (
+        "diagnostics: raises on purpose to test error reporting"
+    ),
+    ("admin", "POST", "/pos/counter/promote"): (
+        "register app only: requires the iPad's X-App-Build header"
+    ),
+    ("pos", "POST", "/pos/counter/promote"): (
+        "register app only: requires the iPad's X-App-Build header"
+    ),
+}
 
 #: Staff writes the rule cannot see, because the permission check is inline.
 #: `(surface, METHOD, path) → the check the handler makes`. On the register

@@ -19,9 +19,13 @@ from app.core.exceptions import (
     UnauthorizedError,
 )
 from app.core.limiter import limiter
-from app.core.permissions import assert_no_escalation, require
+from app.core.permissions import assert_no_escalation, ensure_person, require
 from app.core.request_ip import client_ip
-from app.core.security import create_access_token, hash_password, verify_password
+from app.core.security import (
+    create_access_token,
+    hash_password,
+    verify_password,
+)
 from app.models import (
     ALL_PERMISSIONS,
     PERMISSION_GROUPS,
@@ -45,6 +49,7 @@ from app.schemas.pos import (
     StaffUpdate,
 )
 from app.services import audit_service, crud_service
+from app.services.mcp import oauth_service as mcp_oauth_service
 from app.services.pos import employee_code_service
 
 router = APIRouter()
@@ -255,6 +260,9 @@ async def update_role(
         )
 
     role = await crud_service.update(db, role, data)
+    # Taking `mcp.connect` (or the role itself) away ends the role's MCP
+    # connections for good; granting it back later must not revive them.
+    await mcp_oauth_service.end_grants_not_permitted(db, role_id=role.id)
     await audit_service.log_action(
         db,
         action="UPDATE",
@@ -408,6 +416,30 @@ async def list_staff(
     return [await _staff_response(db, s) for s in staff]
 
 
+def _refuse_delegated_credentials(
+    request: Request, *, password: str | None, pin: str | None
+) -> None:
+    """Passwords and PINs are set by a person at the console, never by an app
+    acting for one: a connection holding `admin.users.manage` could otherwise
+    trade its revocable, expiring grant for a console password of its own."""
+    if password or pin:
+        ensure_person(request, "Setting a password or PIN")
+
+
+async def _end_sessions(db: AsyncSession, user: User) -> None:
+    """End every session *user* has: refresh tokens revoked so none can rotate
+    forward, and the cut-off stamped so live access tokens are refused too
+    (`deps._issued_before_password_change`) — which also ends any MCP
+    connection made before it (`oauth_service._grant_outlived_password`)."""
+    user.password_changed_at = datetime.now(timezone.utc)
+    await db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == user.id)
+        .values(is_revoked=True)
+    )
+    await db.flush()
+
+
 @router.post("", response_model=StaffResponse, status_code=status.HTTP_201_CREATED)
 async def create_staff(
     request: Request,
@@ -415,6 +447,7 @@ async def create_staff(
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(require("admin.users.manage")),
 ):
+    _refuse_delegated_credentials(request, password=data.password, pin=data.pin)
     email = data.email.strip().lower()
     existing = (
         await db.execute(select(User).where(User.email == email))
@@ -533,6 +566,7 @@ async def update_staff(
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(require("admin.users.manage")),
 ):
+    _refuse_delegated_credentials(request, password=data.password, pin=data.pin)
     user = await crud_service.get_or_404(db, User, user_id)
 
     if data.staff_number and await crud_service.reference_taken(
@@ -567,6 +601,14 @@ async def update_staff(
         payload["pin_hash"] = hash_password(data.pin)
 
     user = await crud_service.update(db, user, payload)
+    if data.password or data.is_active is False:
+        # A new password, or switching the account off here rather than through
+        # DELETE, must end the sessions the old state allowed — as a reset does.
+        await _end_sessions(db, user)
+    # Whatever this edit took away (the role, staff status, the account), an
+    # MCP connection that no longer qualifies ends now rather than pausing until
+    # the access comes back.
+    await mcp_oauth_service.end_grants_not_permitted(db, user_ids=[user.id])
     if user.pin_hash:
         # First PIN for an existing account: it is POS staff now.
         await employee_code_service.ensure_code(db, user)
@@ -609,17 +651,8 @@ async def deactivate_staff(
     user.is_active = False
     user.pin_hash = None
     # Ending the account must end its live sessions, not just bar new sign-ins.
-    # Revoke every refresh token so none can be rotated forward, and stamp the
-    # password cut-off so the stateless access tokens are refused too (see
-    # `deps._issued_before_password_change`) rather than lasting out their
-    # remaining minutes on any route that reads `get_current_user`.
-    user.password_changed_at = datetime.now(timezone.utc)
-    await db.execute(
-        update(RefreshToken)
-        .where(RefreshToken.user_id == user.id)
-        .values(is_revoked=True)
-    )
-    await db.flush()
+    await _end_sessions(db, user)
+    await mcp_oauth_service.end_grants_not_permitted(db, user_ids=[user.id])
     await audit_service.log_action(
         db,
         action="DELETE",

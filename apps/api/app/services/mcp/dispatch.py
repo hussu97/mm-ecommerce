@@ -17,10 +17,12 @@ rather than "in-process".
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import json
 import logging
+import unicodedata
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import lru_cache
@@ -36,15 +38,23 @@ from app.core.security import create_access_token
 from app.models.user import User
 from app.services.mcp.catalogue import API_PREFIX, Catalogue, Operation, build_catalogue
 
-__all__ = ["CallResult", "DispatchError", "call", "catalogue_for"]
+__all__ = ["CallResult", "DispatchError", "call", "canonical_path", "catalogue_for"]
 
 logger = logging.getLogger("mm.mcp.dispatch")
 
 #: The token rides one in-process request; minutes is already generous.
 _TOKEN_TTL = timedelta(minutes=5)
-#: A tool result is read by a model with a context window. Past this the body is
-#: cut and the caller told to page or filter.
-MAX_RESULT_CHARS = 100_000
+#: A tool result is read by a model with a context window, and Claude Code
+#: refuses MCP output past ~25k tokens by default. Past this the body is cut —
+#: by dropping list items, so what arrives is still valid JSON — and the caller
+#: told to page or filter.
+MAX_RESULT_CHARS = 40_000
+#: An in-process call has no nginx in front of it to cut it off.
+CALL_TIMEOUT_SECONDS = 60
+#: Signing in to the register needs this (`/staff/pin-login`); acting there
+#: through MCP needs it too, so the POS surface is open to exactly the people
+#: the till would let in. Everything else on it is the routes' own checks.
+POS_ACCESS_PERMISSION = "pos.register.access"
 #: Per uploaded file, decoded. The console's own upload cap is in the routes;
 #: this only stops a runaway argument from being decoded at all. In production
 #: nginx refuses any request body over 10 MB (`client_max_body_size` in
@@ -63,6 +73,8 @@ class CallResult:
     status: int
     body: Any
     truncated: bool = False
+    #: List items dropped to fit, or -1 when the text itself was cut.
+    omitted: int = 0
 
     @property
     def ok(self) -> bool:
@@ -85,7 +97,16 @@ def catalogue_for(main_app: FastAPI) -> Catalogue:
     """The catalogue for this process's storefront app, built on first use."""
     key = id(main_app)
     if key not in _catalogues:
-        _catalogues[key] = build_catalogue({"admin": main_app, "pos": _pos_app()})
+        catalogue = build_catalogue({"admin": main_app, "pos": _pos_app()})
+        # Search reads every operation's OpenAPI entry: build those now, in the
+        # same off-loop call (`asyncio.to_thread` at the endpoint), not lazily
+        # on the event loop in the middle of the first search.
+        for op in (
+            catalogue.operations[:1]
+            + [o for o in catalogue.operations if o.surface == "pos"][:1]
+        ):
+            catalogue.openapi_operation(op)
+        _catalogues[key] = catalogue
     return _catalogues[key]
 
 
@@ -134,7 +155,7 @@ def _decode_files(
 _PATH_SAFE = "/:@!$&'()*+,;=-._~"
 
 
-def _canonical_path(path: str) -> str:
+def canonical_path(path: str) -> str:
     """The path as the target app will route it: decoded once, `/api/v1`
     dropped, refused if it is anything but plain segments.
 
@@ -169,15 +190,62 @@ def _clean_query(query: dict[str, Any] | None) -> dict[str, Any]:
         if isinstance(value, bool):
             clean[key] = "true" if value else "false"
         elif isinstance(value, (list, tuple)):
+            if any(isinstance(v, (dict, list, tuple)) for v in value):
+                raise DispatchError(f"query.{key}: a list of plain values only")
             clean[key] = [str(v).lower() if isinstance(v, bool) else v for v in value]
+        elif isinstance(value, dict):
+            raise DispatchError(
+                f"query.{key}: query parameters are plain values, not objects"
+            )
         else:
             clean[key] = value
     return clean
 
 
-def _read_body(response: httpx.Response) -> tuple[Any, bool]:
+def _ascii(text: str) -> str:
+    """Header-safe: httpx refuses non-ASCII header values, and the client name
+    is whatever the client registered ("Claude für Desktop")."""
+    folded = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    return "".join(ch for ch in folded if 0x20 <= ord(ch) < 0x7F)
+
+
+def _fit(body: Any) -> tuple[Any, int]:
+    """*body* cut to `MAX_RESULT_CHARS` by dropping trailing list items — at the
+    top level, or in the largest list one level down (`{"items": [...]}`) — so
+    the model always gets valid JSON. Returns the body and how many items were
+    dropped; -1 when no list could be cut and the text had to be."""
+
+    def size(value: Any) -> int:
+        return len(json.dumps(value, default=str))
+
+    if size(body) <= MAX_RESULT_CHARS:
+        return body, 0
+    holder, key = None, None
+    if isinstance(body, list):
+        items = body
+    elif isinstance(body, dict):
+        lists = [(k, v) for k, v in body.items() if isinstance(v, list) and v]
+        if not lists:
+            return json.dumps(body, default=str)[:MAX_RESULT_CHARS], -1
+        key, items = max(lists, key=lambda kv: size(kv[1]))
+        holder = body
+    else:
+        return str(body)[:MAX_RESULT_CHARS], -1
+    lo, hi = 0, len(items)
+    while lo < hi:  # the most items that still fit
+        mid = (lo + hi + 1) // 2
+        trial = items[:mid] if holder is None else {**holder, key: items[:mid]}
+        if size(trial) <= MAX_RESULT_CHARS:
+            lo = mid
+        else:
+            hi = mid - 1
+    kept = items[:lo] if holder is None else {**holder, key: items[:lo]}
+    return kept, len(items) - lo
+
+
+def _read_body(response: httpx.Response) -> tuple[Any, int]:
     if response.status_code == 204 or not response.content:
-        return None, False
+        return None, 0
     ctype = response.headers.get("content-type", "")
     if "json" in ctype:
         try:
@@ -195,12 +263,9 @@ def _read_body(response: httpx.Response) -> tuple[Any, bool]:
                 "content_disposition": response.headers.get("content-disposition"),
                 "note": "A file: open it in the admin console to download it.",
             },
-            False,
+            0,
         )
-    rendered = body if isinstance(body, str) else json.dumps(body, default=str)
-    if len(rendered) > MAX_RESULT_CHARS:
-        return rendered[:MAX_RESULT_CHARS], True
-    return body, False
+    return _fit(body)
 
 
 async def call(
@@ -216,10 +281,17 @@ async def call(
     body: Any = None,
     form: dict[str, Any] | None = None,
     files: dict[str, Any] | None = None,
+    idempotency_key: str | None = None,
 ) -> tuple[Operation, CallResult]:
     """Send one request to *surface* as *user*; return the route's answer."""
     if surface not in catalogue.apps:
         raise DispatchError(f"surface must be one of {sorted(catalogue.apps)}")
+    if surface == "pos" and not user.can(POS_ACCESS_PERMISSION):
+        raise DispatchError(
+            "This person may not use the cash register (their role lacks "
+            f"{POS_ACCESS_PERMISSION}). Most register reports and settings are "
+            "on the admin surface too."
+        )
     if "?" in path:
         # A query string written into the path is still a query string.
         path, _, inline = path.partition("?")
@@ -230,7 +302,7 @@ async def call(
             **{k: v[0] if len(v) == 1 else v for k, v in merged.items()},
             **(query or {}),
         }
-    path = _canonical_path(path)
+    path = canonical_path(path)
     op, allowed = catalogue.resolve(surface, method, path)
     if op is None:
         if allowed:
@@ -255,12 +327,18 @@ async def call(
         email=user.email,
         is_admin=user.is_admin,
         expires_delta=_TOKEN_TTL,
+        # Marks the request as delegated: credential routes refuse it, and the
+        # audit row records `via` (`security.delegated_actor`). The name is the
+        # one the client registered, so it is a label, never an authority.
+        actor=f"mcp:{client_name}"[:100],
     )
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/json",
-        "User-Agent": f"mm-mcp ({client_name})"[:200],
+        "User-Agent": f"mm-mcp ({_ascii(client_name)})"[:200],
     }
+    if idempotency_key:
+        headers["Idempotency-Key"] = _ascii(idempotency_key)
     caller_ip = client_ip(origin)
     if caller_ip:
         headers["X-Forwarded-For"] = caller_ip
@@ -282,16 +360,30 @@ async def call(
         # renders (and Sentry records); the tool reports that, not a traceback.
         raise_app_exceptions=False,
     )
-    async with httpx.AsyncClient(
-        transport=transport, base_url=f"http://{_host_for(surface, origin)}"
-    ) as client:
-        response = await client.request(
-            # Re-escaped, so the target decodes it back to exactly the string
-            # `resolve` matched: a `%2F` sent here arrives as `%2F`, never `/`.
-            op.method,
-            API_PREFIX + quote(path, safe=_PATH_SAFE),
-            **kwargs,
-        )
-    parsed, truncated = _read_body(response)
+    try:
+        async with (
+            httpx.AsyncClient(
+                transport=transport, base_url=f"http://{_host_for(surface, origin)}"
+            ) as client,
+            asyncio.timeout(CALL_TIMEOUT_SECONDS),
+        ):
+            response = await client.request(
+                # Re-escaped, so the target decodes it back to exactly the
+                # string `resolve` matched: a `%2F` sent here arrives as `%2F`.
+                op.method,
+                API_PREFIX + quote(path, safe=_PATH_SAFE),
+                **kwargs,
+            )
+    except TimeoutError:
+        raise DispatchError(
+            f"{op.key} did not answer within {CALL_TIMEOUT_SECONDS}s. If it was a "
+            "change, check whether it happened before trying again."
+        ) from None
+    parsed, omitted = _read_body(response)
     logger.info("MCP %s as user %s -> %s", op.key, user.id, response.status_code)
-    return op, CallResult(status=response.status_code, body=parsed, truncated=truncated)
+    return op, CallResult(
+        status=response.status_code,
+        body=parsed,
+        truncated=omitted != 0,
+        omitted=max(omitted, 0),
+    )

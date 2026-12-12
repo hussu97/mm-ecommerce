@@ -20,6 +20,16 @@ Two forms, one rule:
   where the permission depends on the request body (an open price or charge,
   refund vs payment) and a static dependency cannot express it.
   Each such site carries a comment saying why it stays inline.
+
+And one check that is about *who is at the keyboard*, not what they hold:
+
+* `ensure_person(request, action)` — refuses a request made by an app acting
+  for the user (Claude over MCP: an access token carrying an `act` claim) for
+  the few things that must stay with a person: setting a password or PIN,
+  minting a device pairing code. A connection is revocable and expires; what
+  these mint is neither, so trading one for the other would outlive the
+  revoke. `tests/unit/test_mcp_catalogue.py` fails if a route that accepts a
+  credential field is exposed to MCP without this call.
 """
 
 from __future__ import annotations
@@ -30,6 +40,7 @@ from fastapi import Depends
 
 from app.core.deps import get_current_active_user
 from app.core.exceptions import ForbiddenError
+from app.core.security import delegated_actor
 from app.models.user import User
 
 __all__ = [
@@ -57,6 +68,16 @@ def ensure(user: User, permission: str, *, message: str | None = None) -> None:
     """
     if not user.can(permission):
         raise ForbiddenError(message or f"You do not have permission to {permission}")
+
+
+def ensure_person(request: object, action: str) -> None:
+    """Refuse *action* when the request comes from an app acting for the user
+    (see the module docstring), with a message the app can relay."""
+    if delegated_actor(request):
+        raise ForbiddenError(
+            f"{action} can only be done in the console by a person, not by a "
+            "connected app."
+        )
 
 
 def require(

@@ -195,9 +195,9 @@ async def test_a_read_only_connection_is_refused_before_anything_is_sent():
     ],
 )
 def test_paths_are_canonicalised_before_they_are_approved(given, routed):
-    from app.services.mcp.dispatch import _canonical_path
+    from app.services.mcp.dispatch import canonical_path
 
-    assert _canonical_path(given) == routed
+    assert canonical_path(given) == routed
 
 
 @pytest.mark.parametrize(
@@ -215,7 +215,62 @@ def test_paths_are_canonicalised_before_they_are_approved(given, routed):
     ],
 )
 def test_paths_that_could_route_elsewhere_are_refused(path):
-    from app.services.mcp.dispatch import DispatchError, _canonical_path
+    from app.services.mcp.dispatch import DispatchError, canonical_path
 
     with pytest.raises(DispatchError):
-        _canonical_path(path)
+        canonical_path(path)
+
+
+# ─── Results the model can read ───────────────────────────────────────────────
+
+
+def test_a_large_list_is_cut_by_items_and_stays_valid_json(monkeypatch):
+    import json as _json
+
+    from app.services.mcp import dispatch
+
+    monkeypatch.setattr(dispatch, "MAX_RESULT_CHARS", 2_000)
+    rows = [{"id": i, "name": f"item {i}", "price": "12.50"} for i in range(500)]
+
+    kept, omitted = dispatch._fit(rows)
+    assert isinstance(kept, list) and 0 < len(kept) < 500
+    assert omitted == 500 - len(kept)
+    assert len(_json.dumps(kept)) <= 2_000
+
+    page, omitted = dispatch._fit({"total": 500, "items": rows})
+    assert page["total"] == 500 and omitted == 500 - len(page["items"])
+
+    small, omitted = dispatch._fit({"ok": True})
+    assert small == {"ok": True} and omitted == 0
+
+
+def test_search_terms_drop_filler_and_add_the_shops_words():
+    terms = protocol._terms("how do I refund an order")
+    flat = {w for forms in terms for w in forms}
+    assert "refund" in flat and "order" in flat
+    assert not flat & {"how", "do", "i", "an"}
+    assert "inventory" in {w for forms in protocol._terms("stock") for w in forms}
+
+
+def test_a_partial_match_still_ranks_and_full_coverage_ranks_higher():
+    hay = {
+        "path": "/orders/{order number}/refund",
+        "summary": "refund an order",
+        "tag": "orders",
+        "description": "",
+        "params": "",
+    }
+    both = protocol._score(protocol._terms("refund order"), hay)
+    one = protocol._score(protocol._terms("refund customer"), hay)
+    assert both > one > 0
+
+
+def test_a_property_named_examples_survives_dereferencing():
+    schema = {
+        "type": "object",
+        "properties": {"examples": {"type": "string"}},
+        "examples": [{"x": 1}],
+    }
+    out = protocol._deref(schema, {}, 3, ())
+    assert "examples" in out["properties"]
+    assert "examples" not in out

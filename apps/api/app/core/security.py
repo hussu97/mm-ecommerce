@@ -16,6 +16,7 @@ __all__ = [
     "create_refresh_token",
     "decode_password_reset_token",
     "decode_token",
+    "delegated_actor",
     "hash_password",
     "verify_password",
 ]
@@ -47,6 +48,7 @@ def create_access_token(
     is_admin: bool = False,
     is_guest: bool = False,
     expires_delta: timedelta | None = None,
+    actor: str | None = None,
 ) -> str:
     issued_at = datetime.now(timezone.utc)
     expire = issued_at + (
@@ -65,7 +67,33 @@ def create_access_token(
         "iat": issued_at,
         "exp": expire,
     }
+    if actor:
+        # RFC 8693 §4.1: the token acts for `sub`, but something else holds it —
+        # today only the MCP server (`app/services/mcp/dispatch.py`). Signed, so
+        # unlike a header a caller cannot add or strip it.
+        payload["act"] = {"sub": actor}
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=ALGORITHM)
+
+
+def delegated_actor(request: object) -> str | None:
+    """Who holds the bearer token on *request* on its user's behalf (the `act`
+    claim), or None when the user is driving it themselves.
+
+    Read only after the route's own auth dependency has accepted the token, so
+    an unreadable token here just means "not delegated". Routes use it to keep
+    what must stay with a person — setting a password or PIN — out of reach of
+    a connected app, and the audit trail uses it to say who really acted.
+    """
+    headers = getattr(request, "headers", None)
+    auth = headers.get("authorization") if headers is not None else None
+    if not auth or auth[:7].lower() != "bearer ":
+        return None
+    try:
+        act = decode_token(auth[7:].strip()).get("act")
+    except JWTError:
+        return None
+    sub = act.get("sub") if isinstance(act, dict) else None
+    return sub if isinstance(sub, str) and sub else None
 
 
 def create_password_reset_token(user_id: str, email: str) -> str:

@@ -172,6 +172,8 @@ def test_every_register_route_is_reachable_unless_it_speaks_for_a_device(catalog
         and not (op.reason or "").startswith("device-bound")
         and f"{op.method} {op.path}"
         not in {"POST /devices/pair", "POST /staff/pin-login"}
+        # Hidden on purpose, with the reason written beside it.
+        and (op.surface, op.method, op.path) not in catalogue_module.EXCLUDED
     ]
     assert not refused, refused
 
@@ -244,3 +246,67 @@ def test_resolve_follows_registration_order(catalogue):
     assert op is not None and op.path == "/orders"
     missing, allowed = catalogue.resolve("admin", "PATCH", "/promotions/usage")
     assert missing is None and "GET" in allowed
+
+
+#: Request fields that set a credential of *this* system.
+_CREDENTIAL_FIELDS = {"password", "new_password", "pin", "new_pin"}
+#: Routes whose `password` is somebody else's: storing it opens nothing here.
+_FOREIGN_CREDENTIALS = {
+    ("admin", "POST", "/aggregators/accounts"): (
+        "a delivery marketplace's login the ingestion worker signs in with"
+    ),
+}
+
+
+def _body_fields(spec: dict, components: dict) -> set[str]:
+    content = (spec.get("requestBody") or {}).get("content") or {}
+    fields: set[str] = set()
+    for media in content.values():
+        schema = media.get("schema") or {}
+        ref = schema.get("$ref", "")
+        if ref.startswith("#/components/schemas/"):
+            schema = components.get(ref.rsplit("/", 1)[-1], {})
+        fields |= set((schema.get("properties") or {}).keys())
+    return fields
+
+
+def test_exposed_routes_that_set_credentials_refuse_a_connected_app(catalogue):
+    """Canon rule 12: a password or PIN is set by a person. A connection is
+    revocable and expires; a credential it chose for itself would be neither.
+    Any write reachable over MCP that accepts one must call
+    `permissions.ensure_person` — directly, or through a helper in its module
+    that does."""
+    import inspect
+
+    missing = []
+    for surface, app in catalogue.apps.items():
+        components = catalogue.openapi(surface).get("components", {}).get("schemas", {})
+        endpoints = {
+            ctx.unique_id: ctx.dependant.call
+            for ctx in catalogue_module._route_contexts(app)
+        }
+        for op in catalogue.exposed(surface):
+            if op.access != "write":
+                continue
+            fields = _body_fields(catalogue.openapi_operation(op), components)
+            if not fields & _CREDENTIAL_FIELDS:
+                continue
+            if (op.surface, op.method, op.path) in _FOREIGN_CREDENTIALS:
+                continue
+            endpoint = endpoints[op.operation_id]
+            module = inspect.getmodule(endpoint)
+            guards = {"ensure_person"} | {
+                name
+                for name, fn in inspect.getmembers(module, inspect.isfunction)
+                if fn.__module__ == module.__name__
+                and "ensure_person(" in inspect.getsource(fn)
+            }
+            source = inspect.getsource(endpoint)
+            if not any(f"{g}(" in source for g in guards):
+                missing.append(
+                    f"{op.key} accepts {sorted(fields & _CREDENTIAL_FIELDS)}"
+                )
+    assert not missing, (
+        "these routes take a credential and a connected app could call them; "
+        "add `ensure_person(request, ...)`:\n  " + "\n  ".join(missing)
+    )

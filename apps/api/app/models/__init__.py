@@ -166,7 +166,12 @@ from .marketing import (  # noqa: F401
     PromotionTypeEnum,
 )
 from .marketplace_return import MarketplaceReturn  # noqa: F401
-from .mcp import McpAuthorizationCode, McpClient, McpGrant  # noqa: F401
+from .mcp import (  # noqa: F401
+    McpAuthorizationCode,
+    McpClient,
+    McpGrant,
+    McpSpentRefreshToken,
+)
 from .menu import (  # noqa: F401
     BranchModifierOption,
     BranchProduct,

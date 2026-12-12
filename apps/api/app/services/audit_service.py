@@ -7,6 +7,7 @@ from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.request_ip import client_ip
+from app.core.security import delegated_actor
 from app.models.audit_log import AuditLog
 from app.models.user import User
 
@@ -81,6 +82,11 @@ async def log_actor_action(
         # one hop that cannot be chosen by the party being audited. See
         # `app.core.request_ip.client_ip`.
         ip = client_ip(request) if request is not None else None
+        # A connected app acting as this person (Claude over MCP) is named on the
+        # row, so the trail tells "they did it" from "an app did it as them".
+        via = delegated_actor(request) if request is not None else None
+        if via:
+            changes = {**(changes or {}), "via": via}
 
         entry = AuditLog(
             id=uuid.uuid4(),

@@ -21,6 +21,8 @@ of the OpenAPI document: they are not part of the console's contract.
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import logging
 import uuid
@@ -52,7 +54,7 @@ from app.services.mcp.oauth_service import (
     OAuthError,
     Principal,
 )
-from app.services.mcp.protocol import ToolContext, handle_message
+from app.services.mcp.protocol import PROTOCOL_VERSIONS, ToolContext, handle_message
 
 __all__ = [
     "get_mcp_principal",
@@ -74,6 +76,11 @@ SCOPES = ["read", "write"]
 #: from their servers and send no Origin at all; a browser page on any other
 #: origin is the DNS-rebinding case the MCP spec says to refuse.
 _CLAUDE_ORIGINS = ("https://claude.ai", "https://claude.com")
+#: JSON-RPC batches (protocol 2025-03-26 only) are capped: each message can be
+#: a tool call, and one HTTP request must not fan out into unbounded work.
+MAX_BATCH = 20
+#: Protocol versions that removed batching.
+_NO_BATCH_VERSIONS = frozenset({"2025-06-18", "2025-11-25"})
 
 
 def public_origin(request: Request) -> str:
@@ -84,9 +91,15 @@ def public_origin(request: Request) -> str:
     any Host not in `ALLOWED_HOSTS` — so neither is the caller's to choose,
     which is what makes them fit for an issuer and a resource identifier.
     """
-    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    proto = (
+        (request.headers.get("x-forwarded-proto") or request.url.scheme)
+        .split(",")[0]
+        .strip()
+    )
+    if proto not in ("http", "https"):
+        proto = request.url.scheme
     host = request.headers.get("host") or request.url.netloc
-    return f"{proto.split(',')[0].strip()}://{host}"
+    return f"{proto}://{host}"
 
 
 def _resource_url(request: Request) -> str:
@@ -108,13 +121,14 @@ def _request_from(params: McpAuthorizationParams) -> AuthorizationRequest:
     summary="Preview an MCP connection request (consent screen)",
 )
 async def preview_authorization(
+    request: Request,
     params: Annotated[McpAuthorizationParams, Query()],
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_staff_user),
 ) -> McpAuthorizationPreview:
     try:
         client = await oauth_service.validate_authorization_request(
-            db, _request_from(params)
+            db, _request_from(params), resource_url=_resource_url(request)
         )
     except OAuthError as exc:
         raise BadRequestError(exc.description)
@@ -141,18 +155,31 @@ async def decide_authorization(
 ) -> McpAuthorizationRedirect:
     req = _request_from(decision)
     try:
-        client = await oauth_service.validate_authorization_request(db, req)
+        client = await oauth_service.validate_authorization_request(
+            db, req, resource_url=_resource_url(request)
+        )
     except OAuthError as exc:
         raise BadRequestError(exc.description)
+    issuer = public_origin(request)
     if not decision.approve:
-        return McpAuthorizationRedirect(redirect_to=oauth_service.deny_redirect(req))
+        return McpAuthorizationRedirect(
+            redirect_to=oauth_service.deny_redirect(req, issuer=issuer)
+        )
 
     # Inline because the body decides it: anyone on the staff may say no to a
     # connection request, only a holder of `mcp.connect` may say yes.
     ensure(user, oauth_service.CONNECT_PERMISSION)
     try:
         redirect_to = await oauth_service.approve(
-            db, user=user, client=client, req=req, allow_write=decision.allow_write
+            db,
+            user=user,
+            client=client,
+            req=req,
+            # Write is granted only where the client asked for it.
+            allow_write=decision.allow_write
+            and oauth_service.write_requested(req.scope),
+            issuer=issuer,
+            resource_url=_resource_url(request),
         )
     except OAuthError as exc:
         raise BadRequestError(exc.description)
@@ -166,7 +193,9 @@ async def decide_authorization(
         changes={
             "client_name": client.client_name,
             "redirect_uri": req.redirect_uri,
-            "scope": "read write" if decision.allow_write else "read",
+            "scope": "read write"
+            if decision.allow_write and oauth_service.write_requested(req.scope)
+            else "read",
         },
         request=request,
     )
@@ -265,6 +294,8 @@ async def authorization_server_metadata(request: Request) -> JSONResponse:
             "token_endpoint_auth_methods_supported": ["none"],
             "revocation_endpoint_auth_methods_supported": ["none"],
             "scopes_supported": SCOPES,
+            # RFC 9207: the authorization response names this issuer.
+            "authorization_response_iss_parameter_supported": True,
         }
     )
 
@@ -295,14 +326,9 @@ async def register_client(
         return _oauth_error(
             OAuthError("invalid_client_metadata", "Body must be an object")
         )
-    method = meta.get("token_endpoint_auth_method", "none")
-    if method != "none":
-        return _oauth_error(
-            OAuthError(
-                "invalid_client_metadata",
-                "Only public clients are supported (token_endpoint_auth_method=none)",
-            )
-        )
+    # Only public clients: a client asking for another auth method is given
+    # `none` in the reply (RFC 7591 §3.2.1 lets the server substitute) rather
+    # than refused, since every MCP client does PKCE either way.
     try:
         client = await oauth_service.register_client(
             db,
@@ -351,6 +377,7 @@ async def token(request: Request, db: AsyncSession = Depends(get_db)) -> JSONRes
                 redirect_uri=field("redirect_uri"),
                 code_verifier=field("code_verifier"),
                 resource=field("resource"),
+                resource_url=_resource_url(request),
             )
         elif grant_type == "refresh_token":
             pair = await oauth_service.refresh(
@@ -418,13 +445,32 @@ def _origin_allowed(origin: str | None) -> bool:
     return origin.rstrip("/") in allowed
 
 
+def _connection_key(request: Request) -> str:
+    """Rate-limit bucket per connection, not per address: every staff member's
+    Claude arrives from the same connector egress."""
+    auth = request.headers.get("authorization") or ""
+    return "mcp:" + hashlib.sha256(auth.encode()).hexdigest()[:24]
+
+
+def _rpc_error(code: int, message: str, status_code: int = 400) -> JSONResponse:
+    return JSONResponse(
+        {"jsonrpc": "2.0", "id": None, "error": {"code": code, "message": message}},
+        status_code=status_code,
+    )
+
+
 @mcp_endpoint_router.post("/mcp")
+@limiter.limit("240/minute", key_func=_connection_key)
 async def mcp_endpoint(
     request: Request,
     principal: Principal | None = Depends(get_mcp_principal),
 ) -> Response:
     if not _origin_allowed(request.headers.get("origin")):
         return JSONResponse({"error": "Origin not allowed"}, status_code=403)
+    version = request.headers.get("mcp-protocol-version")
+    if version is not None and version not in PROTOCOL_VERSIONS:
+        # Streamable HTTP: an unsupported version header MUST get a 400.
+        return _rpc_error(-32600, f"Unsupported MCP-Protocol-Version {version!r}")
     if principal is None:
         return _challenge(request, "Connect Melting Moments to continue")
     resource = principal.grant.resource
@@ -436,20 +482,23 @@ async def mcp_endpoint(
     try:
         payload = json.loads(await request.body())
     except ValueError:
-        return JSONResponse(
-            {
-                "jsonrpc": "2.0",
-                "id": None,
-                "error": {"code": -32700, "message": "Parse error"},
-            },
-            status_code=400,
-        )
+        return _rpc_error(-32700, "Parse error")
     ctx = ToolContext(
-        principal=principal, catalogue=catalogue_for(request.app), origin=request
+        principal=principal,
+        # Built off the event loop the first time: a few seconds of schema work
+        # that would otherwise stall every request this worker is serving.
+        catalogue=await asyncio.to_thread(catalogue_for, request.app),
+        origin=request,
     )
     if isinstance(payload, list):
         # JSON-RPC batches: removed in protocol 2025-06-18, still sent by
         # clients on 2025-03-26.
+        if version in _NO_BATCH_VERSIONS:
+            return _rpc_error(-32600, f"Batches are not part of protocol {version}")
+        if not payload:
+            return _rpc_error(-32600, "An empty batch is not a request")
+        if len(payload) > MAX_BATCH:
+            return _rpc_error(-32600, f"At most {MAX_BATCH} messages per batch")
         replies = [
             r for m in payload if (r := await handle_message(m, ctx)) is not None
         ]

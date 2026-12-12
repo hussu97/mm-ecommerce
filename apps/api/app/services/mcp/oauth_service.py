@@ -12,8 +12,8 @@ connects from nothing but the server URL:
    (password, passkey), so there is no second login to secure. "Allow" mints a
    one-time code bound to the user, the redirect URI and the PKCE challenge.
 3. It exchanges the code (with the PKCE verifier) for an opaque access token
-   and a refresh token. Refresh rotates both; presenting a spent refresh token
-   revokes the connection, the same reuse rule `/auth/refresh` applies.
+   and a refresh token. Refresh rotates both; presenting *any* spent refresh
+   token of a connection revokes it, as `/auth/refresh` revokes a token family.
 
 Public clients only (`token_endpoint_auth_method=none`) and S256 only: an MCP
 client is a desktop app, a CLI or a hosted connector, none of which can keep a
@@ -21,7 +21,8 @@ client secret, so PKCE is what binds the code to the client that asked for it.
 
 Every check that decides whether a token is still good is made on every
 request, against the live user row: active, staff, holding `mcp.connect`, and
-no password change since the connection was made.
+no password change since the connection was made. A connection that fails one
+is revoked, not paused: restoring the access later does not bring it back.
 """
 
 from __future__ import annotations
@@ -30,19 +31,25 @@ import base64
 import hashlib
 import ipaddress
 import logging
+import re
 import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
 from app.core.database import AsyncSessionFactory
 from app.models.base import utcnow
-from app.models.mcp import McpAuthorizationCode, McpClient, McpGrant
+from app.models.mcp import (
+    McpAuthorizationCode,
+    McpClient,
+    McpGrant,
+    McpSpentRefreshToken,
+)
 from app.models.user import User
 
 __all__ = [
@@ -54,6 +61,7 @@ __all__ = [
     "TokenPair",
     "approve",
     "deny_redirect",
+    "end_grants_not_permitted",
     "exchange_code",
     "is_known_claude_redirect",
     "list_connections",
@@ -81,9 +89,25 @@ REFRESH_TOKEN_TTL = timedelta(days=30)
 #: it within seconds. Minutes is generous.
 CODE_TTL = timedelta(minutes=5)
 
-MAX_REDIRECT_URIS = 10
+#: Registration is open, so a row is the one thing an anonymous caller can make
+#: the server keep. Claude registers one redirect URI; a handful is plenty.
+MAX_REDIRECT_URIS = 5
 MAX_REDIRECT_URI_LENGTH = 500
 MAX_CLIENT_NAME_LENGTH = 200
+#: A registration nobody went on to use is deleted after this long.
+UNUSED_CLIENT_TTL = timedelta(days=1)
+#: Registrations accepted per hour across all callers, on top of the per-IP
+#: rate limit — a ceiling on what a flood of addresses can make the table hold.
+MAX_REGISTRATIONS_PER_HOUR = 500
+#: A client that refreshes twice at once (a retry after a lost response, two
+#: workers) presents the same token twice. Within this window the second
+#: attempt is refused without revoking the connection (RFC 9700 §4.14.2);
+#: after it, a spent token can only be a stolen copy.
+REFRESH_REUSE_GRACE = timedelta(seconds=30)
+#: Ended connections are kept this long for the console's history, then purged.
+ENDED_GRANT_RETENTION = timedelta(days=30)
+#: RFC 7636 §4.1: 43–128 unreserved characters.
+_VERIFIER = re.compile(r"[A-Za-z0-9\-._~]{43,128}")
 #: How stale `last_used_at` may get before a request rewrites it.
 LAST_USED_REFRESH = timedelta(minutes=1)
 
@@ -164,6 +188,7 @@ def _new_token(prefix: str, nbytes: int) -> str:
 
 
 def _s256(verifier: str) -> str:
+    """The S256 challenge for a verifier already checked against `_VERIFIER`."""
     digest = hashlib.sha256(verifier.encode("ascii")).digest()
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
@@ -205,6 +230,50 @@ def _grant_outlived_password(grant: McpGrant, user: User) -> bool:
     that ends every console session (`deps._issued_before_password_change`)."""
     changed = user.password_changed_at
     return changed is not None and grant.created_at < changed
+
+
+def _grant_still_good(grant: McpGrant, user: User | None) -> bool:
+    return (
+        user is not None
+        and user_may_connect(user)
+        and not _grant_outlived_password(grant, user)
+    )
+
+
+async def end_grants_not_permitted(
+    db: AsyncSession,
+    *,
+    user_ids: list[uuid.UUID] | None = None,
+    role_id: uuid.UUID | None = None,
+) -> int:
+    """Revoke the live connections of these users (or of everyone holding this
+    role) that no longer qualify. Called by the routes that change what
+    qualifies — a staff edit, a deactivation, a role's permissions — so that
+    taking access away ends a connection instead of pausing it until the access
+    is restored. Returns how many ended."""
+    if not user_ids and role_id is None:
+        return 0
+    stmt = (
+        select(McpGrant, User)
+        .join(User, User.id == McpGrant.user_id)
+        .where(McpGrant.revoked_at.is_(None))
+        .options(joinedload(User.role))
+    )
+    stmt = (
+        stmt.where(User.role_id == role_id)
+        if role_id is not None
+        else stmt.where(User.id.in_(user_ids or []))
+    )
+    now = utcnow()
+    ended = 0
+    for grant, user in (await db.execute(stmt)).unique().all():
+        if not _grant_still_good(grant, user):
+            grant.revoked_at = now
+            ended += 1
+    if ended:
+        await db.flush()
+        logger.info("Ended %d MCP connection(s) that no longer qualify", ended)
+    return ended
 
 
 # ─── Clients ──────────────────────────────────────────────────────────────────
@@ -274,13 +343,37 @@ async def register_client(
         )
     for uri in redirect_uris:
         validate_redirect_uri(uri)
+    now = utcnow()
+    # Registrations nobody went on to use: no code was ever minted for them.
+    # (A client with a connection always has the code that made it, until the
+    # code is purged a day after expiry; by then the grant references it.)
+    await db.execute(
+        delete(McpClient).where(
+            McpClient.created_at < now - UNUSED_CLIENT_TTL,
+            ~exists().where(McpGrant.client_pk == McpClient.id),
+            ~exists().where(McpAuthorizationCode.client_pk == McpClient.id),
+        )
+    )
+    recent = (
+        await db.execute(
+            select(func.count())
+            .select_from(McpClient)
+            .where(McpClient.created_at > now - timedelta(hours=1))
+        )
+    ).scalar_one()
+    if recent >= MAX_REGISTRATIONS_PER_HOUR:
+        raise OAuthError(
+            "temporarily_unavailable",
+            "Too many registrations right now; try again later",
+            status_code=429,
+        )
     name = (client_name or "").strip()[:MAX_CLIENT_NAME_LENGTH] or "MCP client"
     client = McpClient(
         id=uuid.uuid4(),
         client_id="mcp_" + secrets.token_urlsafe(24),
         client_name=name,
         redirect_uris=list(dict.fromkeys(redirect_uris)),
-        created_at=utcnow(),
+        created_at=now,
     )
     db.add(client)
     await db.flush()
@@ -299,7 +392,7 @@ async def _get_client(db: AsyncSession, client_id: str | None) -> McpClient | No
 
 
 async def validate_authorization_request(
-    db: AsyncSession, req: AuthorizationRequest
+    db: AsyncSession, req: AuthorizationRequest, *, resource_url: str
 ) -> McpClient:
     """Check everything the consent page is about to act on.
 
@@ -321,7 +414,14 @@ async def validate_authorization_request(
         raise OAuthError("invalid_request", "PKCE with S256 is required")
     if not (43 <= len(req.code_challenge) <= 128):
         raise OAuthError("invalid_request", "The PKCE code challenge is malformed")
+    if req.resource and not _same_resource(req.resource, resource_url):
+        # RFC 8707: this server issues tokens for its own MCP endpoint only.
+        raise OAuthError("invalid_target", "Tokens here are only for this server")
     return client
+
+
+def _same_resource(a: str, b: str) -> bool:
+    return a.rstrip("/") == b.rstrip("/")
 
 
 def write_requested(scope: str | None) -> bool:
@@ -338,13 +438,14 @@ def _redirect_with(redirect_uri: str, params: dict[str, str | None]) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, query, ""))
 
 
-def deny_redirect(req: AuthorizationRequest) -> str:
+def deny_redirect(req: AuthorizationRequest, *, issuer: str) -> str:
     return _redirect_with(
         req.redirect_uri,
         {
             "error": "access_denied",
             "error_description": "The user declined",
             "state": req.state,
+            "iss": issuer,
         },
     )
 
@@ -356,8 +457,13 @@ async def approve(
     client: McpClient,
     req: AuthorizationRequest,
     allow_write: bool,
+    issuer: str,
+    resource_url: str,
 ) -> str:
-    """Mint the one-time code and return where to send the browser."""
+    """Mint the one-time code and return where to send the browser.
+
+    The response names the issuer (RFC 9207), so a client talking to several
+    authorization servers can tell a code from this one from a mixed-up one."""
     if not user_may_connect(user):
         raise OAuthError("access_denied", "This account may not connect Claude")
     now = utcnow()
@@ -378,13 +484,17 @@ async def approve(
             redirect_uri=req.redirect_uri,
             code_challenge=req.code_challenge,
             scope="read write" if allow_write else "read",
-            resource=req.resource,
+            # Always bound to this server's MCP endpoint, asked or not, so the
+            # endpoint's audience check is never skipped (RFC 8707).
+            resource=resource_url,
             expires_at=now + CODE_TTL,
             created_at=now,
         )
     )
     await db.flush()
-    return _redirect_with(req.redirect_uri, {"code": raw_code, "state": req.state})
+    return _redirect_with(
+        req.redirect_uri, {"code": raw_code, "state": req.state, "iss": issuer}
+    )
 
 
 # ─── Token endpoint ───────────────────────────────────────────────────────────
@@ -406,12 +516,15 @@ async def exchange_code(
     redirect_uri: str | None,
     code_verifier: str | None,
     resource: str | None,
+    resource_url: str,
 ) -> TokenPair:
     client = await _get_client(db, client_id)
     if client is None:
         raise OAuthError("invalid_client", "Unknown client", status_code=401)
     if not code or not code_verifier:
         raise OAuthError("invalid_request", "code and code_verifier are required")
+    if not _VERIFIER.fullmatch(code_verifier):
+        raise OAuthError("invalid_grant", "The PKCE code verifier is malformed")
 
     row = (
         await db.execute(
@@ -424,16 +537,20 @@ async def exchange_code(
         raise OAuthError("invalid_grant", "The authorization code is not valid")
     now = utcnow()
     if row.used_at is not None:
-        # Replay of a spent code: whatever it produced is suspect (§4.1.2). The
-        # revocation rides the request session, which commits — the router
-        # returns the error rather than raising through `get_db`.
-        if row.grant_id is not None:
+        # Replay of a spent code: whatever it produced is suspect (§4.1.2). Only
+        # while the code could still have been live — a spent code found later
+        # in a log or a history file is not a switch anyone can flip to end the
+        # connection. The revocation rides the request session, which commits:
+        # the router returns the error rather than raising through `get_db`.
+        if row.grant_id is not None and now < row.expires_at:
             await db.execute(
                 update(McpGrant)
                 .where(McpGrant.id == row.grant_id, McpGrant.revoked_at.is_(None))
                 .values(revoked_at=now)
             )
-        logger.warning("MCP authorization code replayed (client %s)", client.client_id)
+            logger.warning(
+                "MCP authorization code replayed; connection %s revoked", row.grant_id
+            )
         raise OAuthError("invalid_grant", "The authorization code has been used")
     if row.expires_at < now:
         raise OAuthError("invalid_grant", "The authorization code has expired")
@@ -441,12 +558,19 @@ async def exchange_code(
         raise OAuthError("invalid_grant", "redirect_uri does not match the request")
     if not secrets.compare_digest(_s256(code_verifier), row.code_challenge):
         raise OAuthError("invalid_grant", "PKCE verification failed")
-    if resource and row.resource and resource.rstrip("/") != row.resource.rstrip("/"):
+    bound = row.resource or resource_url
+    if resource and not _same_resource(resource, bound):
         raise OAuthError("invalid_target", "resource does not match the request")
 
     user = await _load_user(db, row.user_id)
     if user is None or not user_may_connect(user):
         raise OAuthError("invalid_grant", "This account may no longer connect Claude")
+    changed = user.password_changed_at
+    if changed is not None and row.created_at < changed:
+        # The password changed between "Allow" and the exchange — the person
+        # may be undoing a consent they regret. The grant made now would
+        # postdate the change and escape `_grant_outlived_password`.
+        raise OAuthError("invalid_grant", "The authorization code is not valid")
 
     row.used_at = now
     grant = McpGrant(
@@ -454,16 +578,33 @@ async def exchange_code(
         user_id=user.id,
         client_pk=client.id,
         scope=row.scope,
-        resource=row.resource or resource,
+        resource=bound,
         created_at=now,
     )
     pair = _mint_pair(grant, now)
     db.add(grant)
     await db.flush()
     row.grant_id = grant.id
+    await _purge_ended_grants(db, now)
     await db.flush()
     logger.info("MCP connection %s made for user %s", grant.id, user.id)
     return pair
+
+
+async def _purge_ended_grants(db: AsyncSession, now: datetime) -> None:
+    """Opportunistic cleanup: connections that ended a while ago, and spent
+    codes. Nothing reads them once the console stops listing them."""
+    cutoff = now - ENDED_GRANT_RETENTION
+    await db.execute(
+        delete(McpGrant).where(
+            (McpGrant.revoked_at < cutoff) | (McpGrant.refresh_expires_at < cutoff)
+        )
+    )
+    await db.execute(
+        delete(McpAuthorizationCode).where(
+            McpAuthorizationCode.expires_at < now - timedelta(days=1)
+        )
+    )
 
 
 async def refresh(
@@ -485,17 +626,7 @@ async def refresh(
         )
     ).scalar_one_or_none()
     if grant is None:
-        replayed = (
-            await db.execute(
-                select(McpGrant).where(McpGrant.previous_refresh_hash == presented)
-            )
-        ).scalar_one_or_none()
-        if replayed is not None and replayed.revoked_at is None:
-            replayed.revoked_at = now
-            await db.flush()
-            logger.warning(
-                "MCP refresh token replayed; connection %s revoked", replayed.id
-            )
+        await _on_spent_refresh_token(db, presented, now)
         raise OAuthError("invalid_grant", "The refresh token is not valid")
 
     if grant.client_pk != client.id:
@@ -503,17 +634,51 @@ async def refresh(
     if grant.revoked_at is not None or grant.refresh_expires_at < now:
         raise OAuthError("invalid_grant", "The connection has ended — connect again")
     user = await _load_user(db, grant.user_id)
-    if (
-        user is None
-        or not user_may_connect(user)
-        or _grant_outlived_password(grant, user)
-    ):
+    if not _grant_still_good(grant, user):
+        # Ended for good: a later change that would qualify the user again
+        # must not bring this connection back.
+        grant.revoked_at = now
+        await db.flush()
         raise OAuthError("invalid_grant", "The connection has ended — connect again")
 
-    grant.previous_refresh_hash = presented
+    # Every spent token is remembered for the token's own lifetime, so a stolen
+    # one presented after any number of rotations still ends the connection.
+    db.add(McpSpentRefreshToken(token_hash=presented, grant_id=grant.id, spent_at=now))
+    await db.execute(
+        delete(McpSpentRefreshToken).where(
+            McpSpentRefreshToken.grant_id == grant.id,
+            McpSpentRefreshToken.spent_at < now - REFRESH_TOKEN_TTL,
+        )
+    )
     pair = _mint_pair(grant, now)
     await db.flush()
     return pair
+
+
+async def _on_spent_refresh_token(
+    db: AsyncSession, presented: str, now: datetime
+) -> None:
+    """A refresh token that is not current: unknown, or spent. A spent one
+    presented after the grace window is a copy in someone else's hands, so the
+    connection it belongs to ends (RFC 9700 §4.14.2)."""
+    spent = (
+        await db.execute(
+            select(McpSpentRefreshToken).where(
+                McpSpentRefreshToken.token_hash == presented
+            )
+        )
+    ).scalar_one_or_none()
+    if spent is None or now - spent.spent_at < REFRESH_REUSE_GRACE:
+        return
+    result = await db.execute(
+        update(McpGrant)
+        .where(McpGrant.id == spent.grant_id, McpGrant.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+    if result.rowcount:
+        logger.warning(
+            "MCP refresh token reused; connection %s revoked", spent.grant_id
+        )
 
 
 async def revoke_token(db: AsyncSession, *, token: str | None) -> None:
@@ -591,11 +756,19 @@ async def resolve_access_token(token: str | None) -> Principal | None:
         if grant.revoked_at is not None or grant.access_expires_at < now:
             return None
         user = await _load_user(session, grant.user_id)
-        if (
-            user is None
-            or not user_may_connect(user)
-            or _grant_outlived_password(grant, user)
-        ):
+        if not _grant_still_good(grant, user):
+            # Ended, not paused (see `end_grants_not_permitted`), on this side
+            # session for the same reason as the stamp below.
+            try:
+                await session.execute(
+                    update(McpGrant)
+                    .where(McpGrant.id == grant.id, McpGrant.revoked_at.is_(None))
+                    .values(revoked_at=now)
+                )
+                await session.commit()
+            except Exception:  # pragma: no cover - best effort
+                logger.exception("Could not end MCP connection %s", grant.id)
+                await session.rollback()
             return None
         if grant.last_used_at is None or now - grant.last_used_at >= LAST_USED_REFRESH:
             # Bookkeeping on this side session, committed on its own: it must

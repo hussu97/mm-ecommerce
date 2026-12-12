@@ -16,6 +16,7 @@ person — so these tests are about the promises a mocked database cannot make:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import os
@@ -26,15 +27,16 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.deps import get_db
+from app.core.limiter import limiter
 from app.core.security import create_access_token
 from app.main import app as web_app
 from app.models.audit_log import AuditLog
 from app.models.base import utcnow
-from app.models.mcp import McpClient, McpGrant
+from app.models.mcp import McpClient, McpGrant, McpSpentRefreshToken
 from app.models.reason import Reason
 from app.models.role import Role
 from app.models.user import User
@@ -72,6 +74,9 @@ def _wire(Session, monkeypatch):
                 raise
 
     pos_app = dispatch._pos_app()
+    # The registration and token limits are per address, and every test here
+    # registers from the same one: start each test with fresh counters.
+    limiter.reset()
     web_app.dependency_overrides[get_db] = override
     pos_app.dependency_overrides[get_db] = override
     monkeypatch.setattr(oauth_service, "AsyncSessionFactory", Session)
@@ -122,7 +127,9 @@ async def make_user(Session):
         await s.execute(User.__table__.delete().where(User.id.in_(created)))
         await s.execute(Role.__table__.delete().where(Role.id.in_(roles)))
         await s.execute(
-            McpClient.__table__.delete().where(McpClient.client_name == "Claude test")
+            McpClient.__table__.delete().where(
+                McpClient.client_name.like("Claude test%")
+            )
         )
         await s.commit()
 
@@ -440,37 +447,81 @@ async def test_without_mcp_connect_there_is_no_yes(make_user):
 # ─── Ending a connection ──────────────────────────────────────────────────────
 
 
+async def _refresh(client: AsyncClient, client_id: str, token: str):
+    return await client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "refresh_token",
+            "client_id": client_id,
+            "refresh_token": token,
+        },
+    )
+
+
+async def _age_spent_tokens(Session, seconds: int) -> None:
+    """Move every spent-token stamp back, as if the grace window had passed."""
+    async with Session() as s:
+        await s.execute(
+            update(McpSpentRefreshToken).values(
+                spent_at=McpSpentRefreshToken.spent_at - timedelta(seconds=seconds)
+            )
+        )
+        await s.commit()
+
+
 async def test_refresh_rotates_and_a_replayed_refresh_token_ends_the_connection(
-    make_user,
+    make_user, Session
 ):
     user = await make_user(["mcp.connect"])
     async with _client() as client:
         client_id, first = await _connect(client, user)
-        rotated = await client.post(
-            "/oauth/token",
-            data={
-                "grant_type": "refresh_token",
-                "client_id": client_id,
-                "refresh_token": first["refresh_token"],
-            },
-        )
+        rotated = await _refresh(client, client_id, first["refresh_token"])
         assert rotated.status_code == 200
         second = rotated.json()
         assert (await _rpc(client, first["access_token"], "ping")).status_code == 401
         assert (await _rpc(client, second["access_token"], "ping")).status_code == 200
 
-        replay = await client.post(
-            "/oauth/token",
-            data={
-                "grant_type": "refresh_token",
-                "client_id": client_id,
-                "refresh_token": first["refresh_token"],
-            },
-        )
+        # Straight away it is a duplicate (a retry, two workers): refused, but
+        # the connection the winner holds keeps working (RFC 9700 §4.14.2).
+        duplicate = await _refresh(client, client_id, first["refresh_token"])
+        assert duplicate.json()["error"] == "invalid_grant"
+        assert (await _rpc(client, second["access_token"], "ping")).status_code == 200
+
+        # After the grace window it can only be a copy: the connection ends.
+        await _age_spent_tokens(Session, 60)
+        replay = await _refresh(client, client_id, first["refresh_token"])
         assert replay.status_code == 400
         assert replay.json()["error"] == "invalid_grant"
-        # The legitimate holder of the newer pair is cut off too.
         assert (await _rpc(client, second["access_token"], "ping")).status_code == 401
+
+
+async def test_a_token_spent_several_rotations_ago_still_ends_the_connection(
+    make_user, Session
+):
+    """A thief who rotates a stolen token twice must not make the original
+    harmless — every spent token is remembered, not just the last one."""
+    user = await make_user(["mcp.connect"])
+    async with _client() as client:
+        client_id, first = await _connect(client, user)
+        second = (await _refresh(client, client_id, first["refresh_token"])).json()
+        third = (await _refresh(client, client_id, second["refresh_token"])).json()
+        await _age_spent_tokens(Session, 60)
+        await _refresh(client, client_id, first["refresh_token"])
+        assert (await _rpc(client, third["access_token"], "ping")).status_code == 401
+
+
+async def test_two_refreshes_at_once_do_not_end_the_connection(make_user):
+    user = await make_user(["mcp.connect"])
+    async with _client() as client:
+        client_id, first = await _connect(client, user)
+        a, b = await asyncio.gather(
+            _refresh(client, client_id, first["refresh_token"]),
+            _refresh(client, client_id, first["refresh_token"]),
+        )
+        winners = [r for r in (a, b) if r.status_code == 200]
+        assert len(winners) == 1
+        access = winners[0].json()["access_token"]
+        assert (await _rpc(client, access, "ping")).status_code == 200
 
 
 async def test_a_wrong_verifier_or_a_replayed_code_gets_nothing(make_user):
@@ -546,3 +597,302 @@ async def test_each_way_a_connection_ends(make_user, Session, change):
                 await s.commit()
 
         assert (await _rpc(client, access, "ping")).status_code == 401
+
+        if change in ("deactivate", "permission"):
+            # Ended, not paused: giving the access back does not revive it.
+            async with Session() as s:
+                row = await s.get(User, user.id)
+                row.is_active = True
+                role = await s.get(Role, row.role_id)
+                role.permissions = ["mcp.connect"]
+                await s.commit()
+            assert (await _rpc(client, access, "ping")).status_code == 401
+
+
+# ─── Through the console's own routes ─────────────────────────────────────────
+
+
+async def test_console_edits_that_take_access_away_end_the_connection(
+    make_user, Session
+):
+    """The routes an admin actually uses: a password set from Staff, an account
+    switched off by edit, a role losing `mcp.connect` — each ends the grant for
+    good, so turning the access back on does not revive it."""
+    admin = await make_user(["admin.users.manage", "mcp.connect"])
+    async with _client() as client:
+        for change in ("password", "deactivate", "role"):
+            victim = await make_user(["mcp.connect"])
+            client_id, tokens = await _connect(client, victim)
+            access = tokens["access_token"]
+            assert (await _rpc(client, access, "ping")).status_code == 200
+
+            if change == "password":
+                resp = await client.put(
+                    f"/api/v1/staff/{victim.id}",
+                    json={"password": "a-new-password-1"},
+                    headers=_console(admin),
+                )
+            elif change == "deactivate":
+                resp = await client.put(
+                    f"/api/v1/staff/{victim.id}",
+                    json={"is_active": False},
+                    headers=_console(admin),
+                )
+            else:
+                resp = await client.put(
+                    f"/api/v1/roles/{victim.role_id}",
+                    json={"permissions": []},
+                    headers=_console(admin),
+                )
+            assert resp.status_code == 200, (change, resp.text)
+            assert (await _rpc(client, access, "ping")).status_code == 401, change
+            refreshed = await _refresh(client, client_id, tokens["refresh_token"])
+            assert refreshed.status_code == 400, change
+
+            async with Session() as s:
+                row = await s.get(User, victim.id)
+                row.is_active = True
+                role = await s.get(Role, row.role_id)
+                role.permissions = ["mcp.connect"]
+                await s.commit()
+            assert (await _rpc(client, access, "ping")).status_code == 401, change
+
+
+async def test_a_connection_cannot_set_passwords_pins_or_pairing_codes(
+    make_user, Session
+):
+    """What those mint outlives a revoked connection, so they stay with a
+    person — and what an app does is labelled as such in the audit trail."""
+    admin = await make_user(
+        ["admin.users.manage", "admin.devices.manage", "mcp.connect"]
+    )
+    victim = await make_user([])
+    async with _client() as client:
+        _, tokens = await _connect(client, admin)
+        access = tokens["access_token"]
+
+        for body in ({"password": "chosen-by-the-app-1"}, {"pin": "4321"}):
+            refused = await _tool(
+                client,
+                access,
+                "api_mutate",
+                surface="admin",
+                method="PUT",
+                path=f"/staff/{victim.id}",
+                body=body,
+            )
+            assert refused["isError"] is True
+            assert _payload(refused)["status"] == 403
+
+        # The same edit without a credential goes through, and the audit row
+        # says an app made it.
+        renamed = await _tool(
+            client,
+            access,
+            "api_mutate",
+            surface="admin",
+            method="PUT",
+            path=f"/staff/{victim.id}",
+            body={"display_name": "Renamed by Claude"},
+        )
+        assert renamed["isError"] is False, renamed
+        async with Session() as s:
+            row = (
+                (
+                    await s.execute(
+                        select(AuditLog)
+                        .where(
+                            AuditLog.entity_id == str(victim.id),
+                            AuditLog.admin_id == admin.id,
+                        )
+                        .order_by(AuditLog.created_at.desc())
+                    )
+                )
+                .scalars()
+                .first()
+            )
+        assert row is not None
+        assert row.changes["via"] == "mcp:Claude test"
+
+        pairing = await _tool(
+            client,
+            access,
+            "api_mutate",
+            surface="admin",
+            method="POST",
+            path=f"/devices/{uuid.uuid4()}/pairing-code",
+        )
+        assert _payload(pairing)["status"] == 403
+
+
+async def test_a_code_approved_before_a_password_change_cannot_be_exchanged(
+    make_user, Session
+):
+    user = await make_user(["mcp.connect"])
+    async with _client() as client:
+        client_id = await _register(client)
+        verifier, challenge = _pkce()
+        params = {
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": REDIRECT,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "scope": "read",
+        }
+        decision = await client.post(
+            "/api/v1/mcp/authorize",
+            json={**params, "approve": True, "allow_write": True},
+            headers=_console(user),
+        )
+        query = parse_qs(urlsplit(decision.json()["redirect_to"]).query)
+        # RFC 9207: the response names the issuer.
+        assert query["iss"] == [f"http://{HOST}"]
+        async with Session() as s:
+            row = await s.get(User, user.id)
+            row.password_changed_at = utcnow() + timedelta(seconds=1)
+            await s.commit()
+        token = await client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "client_id": client_id,
+                "code": query["code"][0],
+                "redirect_uri": REDIRECT,
+                "code_verifier": verifier,
+            },
+        )
+        assert token.json()["error"] == "invalid_grant"
+
+
+async def test_grants_are_audience_bound_and_scoped_to_what_was_asked(
+    make_user, Session
+):
+    user = await make_user(["mcp.connect"])
+    async with _client() as client:
+        client_id = await _register(client)
+        _, challenge = _pkce()
+        foreign = await client.get(
+            "/api/v1/mcp/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": REDIRECT,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": "https://elsewhere.example/mcp",
+            },
+            headers=_console(user),
+        )
+        assert foreign.status_code == 400
+
+        _, tokens = await _connect(client, user)
+        async with Session() as s:
+            grant = (
+                await s.execute(select(McpGrant).where(McpGrant.user_id == user.id))
+            ).scalar_one()
+        assert grant.resource == f"http://{HOST}/mcp"
+        # Presented to a different host, the token is not for that server.
+        elsewhere = await client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+            headers={
+                "Authorization": f"Bearer {tokens['access_token']}",
+                "Host": "other.example",
+            },
+        )
+        assert elsewhere.status_code in (400, 401)
+
+
+async def test_the_register_surface_needs_register_access(make_user):
+    user = await make_user(["mcp.connect", "admin.settings.manage"])
+    async with _client() as client:
+        _, tokens = await _connect(client, user)
+        refused = await _tool(
+            client,
+            tokens["access_token"],
+            "api_get",
+            surface="pos",
+            path="/staff/me/permissions",
+        )
+        assert refused["isError"] is True
+        assert "pos.register.access" in refused["content"][0]["text"]
+
+
+async def test_transport_rules(make_user):
+    user = await make_user(["mcp.connect"])
+    async with _client() as client:
+        _, tokens = await _connect(client, user)
+        auth = {"Authorization": f"Bearer {tokens['access_token']}"}
+        ping = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+
+        bad_version = await client.post(
+            "/mcp", json=ping, headers={**auth, "MCP-Protocol-Version": "1999-01-01"}
+        )
+        assert bad_version.status_code == 400
+
+        no_batches = await client.post(
+            "/mcp",
+            json=[ping],
+            headers={**auth, "MCP-Protocol-Version": "2025-06-18"},
+        )
+        assert no_batches.status_code == 400
+        assert (await client.post("/mcp", json=[], headers=auth)).status_code == 400
+        too_many = await client.post("/mcp", json=[ping] * 21, headers=auth)
+        assert too_many.status_code == 400
+        legacy = await client.post("/mcp", json=[ping, ping], headers=auth)
+        assert legacy.status_code == 200 and len(legacy.json()) == 2
+
+        foreign = await client.post(
+            "/mcp", json=ping, headers={**auth, "Origin": "https://evil.example"}
+        )
+        assert foreign.status_code == 403
+
+        no_method = await client.post(
+            "/mcp", json={"jsonrpc": "2.0", "id": 5}, headers=auth
+        )
+        assert no_method.json()["error"]["code"] == -32600
+        bad_name = await _rpc(
+            client, tokens["access_token"], "tools/call", {"name": ["x"]}
+        )
+        assert bad_name.json()["error"]["code"] == -32602
+
+
+async def test_registration_is_forgiving_about_auth_method_and_names(make_user):
+    user = await make_user(["mcp.connect", "pos.register.access"])
+    async with _client() as client:
+        resp = await client.post(
+            "/oauth/register",
+            json={
+                "client_name": "Claude test",
+                "redirect_uris": [REDIRECT],
+                "token_endpoint_auth_method": "client_secret_post",
+            },
+        )
+        assert resp.status_code == 201
+        assert resp.json()["token_endpoint_auth_method"] == "none"
+
+        # A non-ASCII client name must not break the calls made in its name.
+        async with oauth_service.AsyncSessionFactory() as s:
+            await s.execute(
+                update(McpClient)
+                .where(McpClient.client_id == resp.json()["client_id"])
+                .values(client_name="Claude test für Desktop")
+            )
+            await s.commit()
+        _, tokens = await _connect(client, user)
+        async with oauth_service.AsyncSessionFactory() as s:
+            await s.execute(
+                update(McpClient)
+                .where(McpClient.client_name == "Claude test")
+                .values(client_name="Claude test für Desktop")
+            )
+            await s.commit()
+        ok = await _tool(
+            client,
+            tokens["access_token"],
+            "api_get",
+            surface="pos",
+            path="/staff/me/permissions",
+        )
+        assert ok["isError"] is False, ok

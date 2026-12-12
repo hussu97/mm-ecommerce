@@ -70,7 +70,6 @@ def upgrade() -> None:
         sa.Column("access_token_hash", sa.String(64), nullable=False, unique=True),
         sa.Column("access_expires_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("refresh_token_hash", sa.String(64), nullable=False, unique=True),
-        sa.Column("previous_refresh_hash", sa.String(64), nullable=True),
         sa.Column("refresh_expires_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column(
             "created_at",
@@ -84,8 +83,23 @@ def upgrade() -> None:
     )
     op.create_index("ix_mcp_grants_user_id", "mcp_grants", ["user_id"])
     op.create_index("ix_mcp_grants_client_pk", "mcp_grants", ["client_pk"])
+
+    op.create_table(
+        "mcp_spent_refresh_tokens",
+        sa.Column("id", UUID(as_uuid=True), primary_key=True),
+        sa.Column("token_hash", sa.String(64), nullable=False, unique=True),
+        sa.Column(
+            "grant_id",
+            UUID(as_uuid=True),
+            sa.ForeignKey("mcp_grants.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
+        sa.Column("spent_at", sa.DateTime(timezone=True), nullable=False),
+    )
     op.create_index(
-        "ix_mcp_grants_previous_refresh_hash", "mcp_grants", ["previous_refresh_hash"]
+        "ix_mcp_spent_refresh_tokens_grant_id",
+        "mcp_spent_refresh_tokens",
+        ["grant_id"],
     )
 
     op.create_table(
@@ -136,7 +150,10 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_table("mcp_authorization_codes")
     op.drop_index("ix_mcp_grants_client_pk", table_name="mcp_grants")
-    op.drop_index("ix_mcp_grants_previous_refresh_hash", table_name="mcp_grants")
+    op.drop_index(
+        "ix_mcp_spent_refresh_tokens_grant_id", table_name="mcp_spent_refresh_tokens"
+    )
+    op.drop_table("mcp_spent_refresh_tokens")
     op.drop_index("ix_mcp_grants_user_id", table_name="mcp_grants")
     op.drop_table("mcp_grants")
     op.drop_table("mcp_clients")

@@ -137,7 +137,8 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Parameters, request body schema, response schema and required "
             "permission for one operation. `path` may be the template "
-            "(/orders/{order_id}) or a concrete path."
+            "(/orders/{order_id}) or a concrete path. To expand a nested schema "
+            "the description cut short, pass `schema` with its name instead."
         ),
         "inputSchema": {
             "type": "object",
@@ -148,8 +149,12 @@ TOOLS: list[dict[str, Any]] = [
                     "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"],
                 },
                 "path": _PATH_SCHEMA,
+                "schema": {
+                    "type": "string",
+                    "description": "A schema name from an earlier description.",
+                },
             },
-            "required": ["surface", "method", "path"],
+            "required": ["surface"],
         },
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
@@ -180,7 +185,10 @@ TOOLS: list[dict[str, Any]] = [
             "changes live data — orders, stock, prices, staff — exactly as the "
             "console would, and is recorded in the audit log under their name. "
             "Send `body` as JSON, or `form` + `files` for an upload "
-            "(files: {field: {filename, content_type, content_base64}})."
+            "(files: {field: {filename, content_type, content_base64}}). When an "
+            "operation takes an Idempotency-Key (payments do), pass "
+            "`idempotency_key` and reuse the same value if you retry, so a retry "
+            "can never record it twice."
         ),
         "inputSchema": {
             "type": "object",
@@ -195,6 +203,10 @@ TOOLS: list[dict[str, Any]] = [
                 "body": {"description": "JSON request body."},
                 "form": {"type": "object", "additionalProperties": True},
                 "files": {"type": "object", "additionalProperties": True},
+                "idempotency_key": {
+                    "type": "string",
+                    "description": "Sent as the Idempotency-Key header.",
+                },
             },
             "required": ["surface", "method", "path"],
         },
@@ -238,8 +250,12 @@ async def handle_message(message: Any, ctx: ToolContext) -> dict[str, Any] | Non
         return _error(None, -32600, "Invalid JSON-RPC message")
     method = message.get("method")
     msg_id = message.get("id")
-    if method is None or "id" not in message:
-        return None  # a notification, or the client answering us
+    if method is None and ("result" in message or "error" in message):
+        return None  # the client answering a request (this server sends none)
+    if method is None:
+        return _error(msg_id, -32600, "A request needs a method")
+    if "id" not in message:
+        return None  # a notification
     if not isinstance(method, str):
         return _error(msg_id, -32600, "method must be a string")
     params = message.get("params") or {}
@@ -264,7 +280,7 @@ async def handle_message(message: Any, ctx: ToolContext) -> dict[str, Any] | Non
         return _result(msg_id, {"tools": TOOLS})
     if method == "tools/call":
         name = params.get("name")
-        if name not in _TOOL_NAMES:
+        if not isinstance(name, str) or name not in _TOOL_NAMES:
             return _error(msg_id, -32602, f"Unknown tool: {name}")
         arguments = params.get("arguments") or {}
         if not isinstance(arguments, dict):
@@ -313,6 +329,15 @@ def _path(args: dict[str, Any]) -> str:
     return path.strip()
 
 
+def _optional_str(args: dict[str, Any], key: str) -> str | None:
+    value = args.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip() or len(value) > 200:
+        raise ToolError(f"{key} must be a short string")
+    return value.strip()
+
+
 def _object(args: dict[str, Any], key: str) -> dict[str, Any] | None:
     value = args.get(key)
     if value is None:
@@ -350,30 +375,74 @@ async def _whoami(args: dict[str, Any], ctx: ToolContext) -> tuple[Any, bool]:
 
 
 _WORD = re.compile(r"[a-z0-9]+")
+#: Words that say nothing about which operation is meant ("how do I refund an
+#: order" is a search for "refund order").
+_STOP = frozenset(
+    "a an and are as at be by can do does for from get how i in into is it list "
+    "me my of on or show the this to want we what when where which who with you "
+    "all any".split()
+)
+#: The shop's words for things whose API name differs.
+_SYNONYMS = {
+    "stock": ("inventory", "levels"),
+    "inventory": ("stock",),
+    "price": ("pricing", "prices", "cost"),
+    "sales": ("orders", "revenue", "report"),
+    "staff": ("users", "employees"),
+    "employee": ("staff", "employees"),
+    "refund": ("refunds", "void"),
+    "cake": ("product", "products"),
+    "item": ("product", "products"),
+    "supplier": ("suppliers", "purchase"),
+    "till": ("tills", "drawer"),
+    "check": ("orders", "pos"),
+    "discount": ("promotions", "promo", "coupon"),
+    "delivery": ("zones", "courier", "drivers"),
+}
 
 
-def _haystack(op: Operation, description: str) -> dict[str, str]:
+def _terms(query: str) -> list[tuple[str, ...]]:
+    """Each meaningful query word, with the words that may stand in for it."""
+    words = [w for w in _WORD.findall(query) if w not in _STOP] or _WORD.findall(query)
+    out = []
+    for word in words:
+        forms = {word, *_SYNONYMS.get(word, ())}
+        if len(word) > 3 and word.endswith("s"):
+            forms.add(word[:-1])  # "orders" finds "order"
+        out.append(tuple(forms))
+    return out
+
+
+def _haystack(op: Operation, spec: dict[str, Any]) -> dict[str, str]:
+    params = " ".join(str(p.get("name", "")) for p in spec.get("parameters", []))
     return {
-        "path": op.path.lower(),
+        "path": op.path.lower().replace("-", " ").replace("_", " "),
         "summary": op.summary.lower(),
         "tag": op.tag.lower(),
-        "description": description[:400].lower(),
+        "description": str(spec.get("description") or "")[:400].lower(),
+        "params": params.lower().replace("_", " "),
     }
 
 
-def _score(words: list[str], hay: dict[str, str]) -> int:
-    weights = {"path": 3, "summary": 3, "tag": 2, "description": 1}
-    total = 0
-    for word in words:
-        hit = sum(w for field, w in weights.items() if word in hay[field])
-        if hit == 0:
-            return 0  # every word must appear somewhere
-        total += hit
-    return total
+def _score(terms: list[tuple[str, ...]], hay: dict[str, str]) -> int:
+    """Weighted hits, any term may miss; covering more of the query wins."""
+    weights = {"path": 3, "summary": 3, "tag": 2, "description": 1, "params": 1}
+    total = covered = 0
+    for forms in terms:
+        hit = max(
+            sum(w for field, w in weights.items() if form in hay[field])
+            for form in forms
+        )
+        if hit:
+            covered += 1
+            total += hit
+    if not covered:
+        return 0
+    return total + 10 * covered + (25 if covered == len(terms) else 0)
 
 
-def _listing(op: Operation) -> dict[str, Any]:
-    return {
+def _listing(op: Operation, also_on: list[str] | None = None) -> dict[str, Any]:
+    out = {
         "surface": op.surface,
         "method": op.method,
         "path": op.path,
@@ -381,6 +450,9 @@ def _listing(op: Operation) -> dict[str, Any]:
         "area": op.tag,
         "access": op.access,
     }
+    if also_on:
+        out["also_on"] = also_on
+    return out
 
 
 async def _search(args: dict[str, Any], ctx: ToolContext) -> tuple[Any, bool]:
@@ -417,14 +489,14 @@ async def _search(args: dict[str, Any], ctx: ToolContext) -> tuple[Any, bool]:
             False,
         )
 
-    words = _WORD.findall(query)
+    terms = _terms(query)
     ranked: list[tuple[int, Operation]] = []
     for op in usable:
         if tag and op.tag.lower() != tag:
             continue
-        if words:
-            desc = str(ctx.catalogue.openapi_operation(op).get("description") or "")
-            score = _score(words, _haystack(op, desc))
+        if terms:
+            spec = ctx.catalogue.openapi_operation(op)
+            score = _score(terms, _haystack(op, spec))
             if score == 0:
                 continue
         else:
@@ -433,15 +505,25 @@ async def _search(args: dict[str, Any], ctx: ToolContext) -> tuple[Any, bool]:
     ranked.sort(
         key=lambda pair: (-pair[0], pair[1].surface, pair[1].path, pair[1].method)
     )
+    # Most register operations are mounted on the admin API too: list each once,
+    # naming the other surface, rather than every result twice.
+    merged: dict[tuple[str, str], tuple[Operation, list[str]]] = {}
+    for _, op in ranked:
+        key = (op.method, op.path)
+        if key in merged:
+            merged[key][1].append(op.surface)
+        else:
+            merged[key] = (op, [])
+    listed = list(merged.values())
     return (
         {
-            "count": len(ranked),
-            "operations": [_listing(op) for _, op in ranked[:limit]],
+            "count": len(listed),
+            "operations": [_listing(op, also) for op, also in listed[:limit]],
             **(
                 {
-                    "note": f"Showing {limit} of {len(ranked)}; narrow the query or raise limit."
+                    "note": f"Showing {limit} of {len(listed)}; narrow the query or raise limit."
                 }
-                if len(ranked) > limit
+                if len(listed) > limit
                 else {}
             ),
         },
@@ -450,10 +532,16 @@ async def _search(args: dict[str, Any], ctx: ToolContext) -> tuple[Any, bool]:
 
 
 def _deref(
-    node: Any, components: dict[str, Any], depth: int, seen: tuple[str, ...]
+    node: Any,
+    components: dict[str, Any],
+    depth: int,
+    seen: tuple[str, ...],
+    *,
+    names: bool = False,
 ) -> Any:
     """Inline `$ref`s, stopping at cycles and at *depth* so a deep model does
-    not explode the tool result."""
+    not explode the tool result. *names* marks a `properties` mapping, whose
+    keys are field names — a field called `examples` is kept."""
     if isinstance(node, list):
         return [_deref(n, components, depth, seen) for n in node]
     if not isinstance(node, dict):
@@ -464,14 +552,17 @@ def _deref(
         if name in seen or depth <= 0:
             return {
                 "$ref": name,
-                "note": "nested schema; describe it by name if needed",
+                "note": (
+                    "nested schema; call describe_operation with "
+                    f'schema="{name}" to expand it'
+                ),
             }
         target = components.get(name, {})
         return {"title": name, **_deref(target, components, depth - 1, seen + (name,))}
     return {
-        key: _deref(value, components, depth, seen)
+        key: _deref(value, components, depth, seen, names=(key == "properties"))
         for key, value in node.items()
-        if key not in ("examples",)
+        if names or key not in ("examples", "example")
     }
 
 
@@ -485,8 +576,28 @@ def _describe_schema(schema: Any, components: dict[str, Any]) -> Any:
 
 async def _describe(args: dict[str, Any], ctx: ToolContext) -> tuple[Any, bool]:
     surface = _surface(args)
+    schema_name = args.get("schema")
+    if schema_name is not None:
+        components = (
+            ctx.catalogue.openapi(surface).get("components", {}).get("schemas", {})
+        )
+        if not isinstance(schema_name, str) or schema_name not in components:
+            raise ToolError(f"No schema named {schema_name!r} on {surface}")
+        return (
+            {
+                "schema": schema_name,
+                "definition": _describe_schema(
+                    {"$ref": f"#/components/schemas/{schema_name}"}, components
+                ),
+            },
+            False,
+        )
     method = str(args.get("method") or "").upper()
-    op, allowed = ctx.catalogue.resolve(surface, method, _path(args))
+    path = _path(args).partition("?")[0]
+    if "{" not in path:
+        # A concrete path is matched the way a call would route it.
+        path = dispatch.canonical_path(path)
+    op, allowed = ctx.catalogue.resolve(surface, method, path)
     if op is None:
         if allowed:
             raise ToolError(f"That path answers to {', '.join(allowed)}, not {method}")
@@ -508,6 +619,7 @@ async def _describe(args: dict[str, Any], ctx: ToolContext) -> tuple[Any, bool]:
         }
         for p in spec.get("parameters", [])
         if p.get("in") in ("path", "query")
+        or (p.get("in") == "header" and p.get("name", "").lower() == "idempotency-key")
     ]
     body = None
     content = (spec.get("requestBody") or {}).get("content") or {}
@@ -556,9 +668,10 @@ def _render_result(op: Operation, result: dispatch.CallResult) -> tuple[Any, boo
     if result.truncated:
         payload["truncated"] = True
         payload["note"] = (
-            "The response was cut to fit. Use the operation's paging or filter "
-            "parameters to ask for less."
-        )
+            f"{result.omitted} list item(s) were left out to fit"
+            if result.omitted
+            else "The response text was cut to fit"
+        ) + (". Use the operation's paging or filter parameters to ask for less.")
     return payload, not result.ok
 
 
@@ -599,6 +712,7 @@ async def _api_mutate(args: dict[str, Any], ctx: ToolContext) -> tuple[Any, bool
         body=args.get("body"),
         form=_object(args, "form"),
         files=_object(args, "files"),
+        idempotency_key=_optional_str(args, "idempotency_key"),
     )
     return _render_result(op, result)
 

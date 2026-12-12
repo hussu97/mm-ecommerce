@@ -20,7 +20,8 @@ from app.core.database import AsyncSessionFactory
 from app.core.deps import get_db
 from app.core.exceptions import ConflictError, UnauthorizedError
 from app.core.limiter import limiter
-from app.core.permissions import require
+from app.core.permissions import ensure_person, require
+from app.core.security import delegated_actor
 from app.models import (
     Branch,
     Device,
@@ -367,8 +368,18 @@ async def get_heartbeat_device(
 # ─── Devices (admin) ──────────────────────────────────────────────────────────
 
 
+def _shown_to(request: Request, device: Device) -> DeviceResponse:
+    """A live pairing code is a credential for a few minutes: shown to a person
+    at the console, never handed to an app acting for them."""
+    out = DeviceResponse.model_validate(device)
+    if out.pairing_code and delegated_actor(request):
+        out = out.model_copy(update={"pairing_code": None})
+    return out
+
+
 @router.get("", response_model=list[DeviceResponse])
 async def list_devices(
+    request: Request,
     branch_id: uuid.UUID | None = None,
     type: str | None = None,
     include_deleted: bool = False,
@@ -380,9 +391,10 @@ async def list_devices(
         filters.append(Device.branch_id == branch_id)
     if type:
         filters.append(Device.type == type)
-    return await crud_service.list_all(
+    devices = await crud_service.list_all(
         db, Device, include_deleted=include_deleted, filters=filters
     )
+    return [_shown_to(request, d) for d in devices]
 
 
 @router.post("", response_model=DeviceResponse, status_code=status.HTTP_201_CREATED)
@@ -411,11 +423,13 @@ async def create_device(
 
 @router.get("/{device_id}", response_model=DeviceResponse)
 async def get_device(
+    request: Request,
     device_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
     _: User = Depends(require("admin.devices.manage")),
 ):
-    return await crud_service.get_or_404(db, Device, device_id, include_deleted=True)
+    device = await crud_service.get_or_404(db, Device, device_id, include_deleted=True)
+    return _shown_to(request, device)
 
 
 @router.put("/{device_id}", response_model=DeviceResponse)
@@ -442,7 +456,7 @@ async def update_device(
         changes={"data": data.model_dump(mode="json", exclude_unset=True)},
         request=request,
     )
-    return device
+    return _shown_to(request, device)
 
 
 @router.delete("/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -481,6 +495,9 @@ async def issue_pairing_code(
     Mint a short-lived code the iPad types once to claim this device slot.
     Issuing a new code invalidates any existing pairing.
     """
+    # The code is redeemed for a device token at the public register host — a
+    # credential that outlives any connected app acting for this admin.
+    ensure_person(request, "Issuing a device pairing code")
     device = await crud_service.get_or_404(db, Device, device_id)
     device.pairing_code = _generate_pairing_code()
     device.pairing_code_expires_at = utcnow() + PAIRING_CODE_TTL
