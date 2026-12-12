@@ -879,8 +879,8 @@ class PhoneVerifyRequest(BaseModel):
     #: The Firebase ID token the browser holds after the OTP — a signed JWT
     #: with a phone claim, hence the generous ceiling.
     firebase_id_token: str = Field(min_length=1, max_length=4096)
-    #: Optional so an unconfigured deploy still works, exactly as the signup
-    #: form's is.
+    #: Accepted and ignored. Storefront builds before 2026-12-12 still send it;
+    #: nothing reads it — see `verify_phone` for why the check was dropped.
     turnstile_token: str | None = Field(None, max_length=2048)
 
 
@@ -910,16 +910,19 @@ async def verify_phone(
     Firebase sent the code and checked it; what is verified here is the receipt.
     See `firebase_auth_service` for why that needs no secret of ours.
 
-    Open to guests, because a guest is who it is for. Rate limited and behind
-    Turnstile because it is otherwise a free oracle — every call is a signature
-    check against a cached key, cheap for us and cheap for anyone grinding
-    tokens at it.
+    Open to guests, because a guest is who it is for. Rate limited, because
+    every call is a signature check against a cached key.
 
-    This is the *second* bot check in the flow. Firebase's web SDK runs its own
-    reCAPTCHA before it will send an SMS and that cannot be switched off, so
-    Turnstile here guards our ledger rather than Google's SMS bill.
+    **Not behind Turnstile, deliberately.** It was until 2026-12-12, and on
+    real iPhones Cloudflare often never produced a token — the signup form
+    logged "no token supplied" from customers who got in on a retry, and the
+    phone panel, which waited for the token before sending, told every one of
+    them "Verification is unavailable right now". A bot check here guards
+    nothing: the only thing that gets a row written is an ID token Google
+    signed for our project after its own reCAPTCHA *and* a real SMS code, and a
+    forged or replayed one fails the signature, audience and `auth_time`
+    checks below whatever else it carries.
     """
-    await _require_human(request, data.turnstile_token)
 
     if not firebase_auth_service.is_enabled():
         # Configuration, not the caller's fault — but it must not read as

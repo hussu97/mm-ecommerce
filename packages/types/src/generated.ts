@@ -1726,14 +1726,18 @@ export interface paths {
          *     Firebase sent the code and checked it; what is verified here is the receipt.
          *     See `firebase_auth_service` for why that needs no secret of ours.
          *
-         *     Open to guests, because a guest is who it is for. Rate limited and behind
-         *     Turnstile because it is otherwise a free oracle — every call is a signature
-         *     check against a cached key, cheap for us and cheap for anyone grinding
-         *     tokens at it.
+         *     Open to guests, because a guest is who it is for. Rate limited, because
+         *     every call is a signature check against a cached key.
          *
-         *     This is the *second* bot check in the flow. Firebase's web SDK runs its own
-         *     reCAPTCHA before it will send an SMS and that cannot be switched off, so
-         *     Turnstile here guards our ledger rather than Google's SMS bill.
+         *     **Not behind Turnstile, deliberately.** It was until 2026-12-12, and on
+         *     real iPhones Cloudflare often never produced a token — the signup form
+         *     logged "no token supplied" from customers who got in on a retry, and the
+         *     phone panel, which waited for the token before sending, told every one of
+         *     them "Verification is unavailable right now". A bot check here guards
+         *     nothing: the only thing that gets a row written is an ID token Google
+         *     signed for our project after its own reCAPTCHA *and* a real SMS code, and a
+         *     forged or replayed one fails the signature, audience and `auth_time`
+         *     checks below whatever else it carries.
          */
         post: operations["verify_phone_api_v1_auth_verify_phone_post"];
         delete?: never;

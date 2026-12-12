@@ -38,19 +38,6 @@ vi.mock('@/lib/api', () => ({
   },
 }));
 
-// Turnstile off by default; the tests that care turn it on. `emit` is captured
-// so a test can decide *when* Cloudflare answers, which is the whole question
-// the send path now has to handle gracefully.
-const turnstileEnabled = { value: false };
-let emitTurnstile: ((token: string) => void) | null = null;
-vi.mock('@/components/ui/Turnstile', () => ({
-  isTurnstileEnabled: () => turnstileEnabled.value,
-  Turnstile: ({ onToken }: { onToken: (t: string) => void }) => {
-    emitTurnstile = onToken;
-    return null;
-  },
-}));
-
 vi.mock('@/lib/i18n/TranslationProvider', () => ({
   useTranslation: () => ({ t: (k: string) => k }),
 }));
@@ -76,8 +63,6 @@ const PHONE = '+971501234567';
 
 beforeEach(() => {
   vi.clearAllMocks();
-  turnstileEnabled.value = false;
-  emitTurnstile = null;
   phoneVerified.mockResolvedValue({ phone: PHONE, verified: false });
   signInWithPhoneNumber.mockResolvedValue({ confirm: vi.fn() });
 });
@@ -191,56 +176,33 @@ describe('PhoneVerify — what it costs', () => {
     expect(signInWithPhoneNumber).toHaveBeenCalledTimes(1);
   });
 
-  it('waits for Turnstile rather than refusing, and says only "Sending…"', async () => {
-    turnstileEnabled.value = true;
+  it('sends straight away, with no bot check of ours in front of Google', async () => {
+    // Regression, 2026-12-12: the send used to wait up to 15s for a Cloudflare
+    // token that real iPhones often never produced, then said "Verification is
+    // unavailable right now" without Google ever being asked.
     render(<PhoneVerify phone={PHONE} onVerified={vi.fn()} />);
-
-    fireEvent.click(screen.getByRole('button', { name: /send code/i }));
-
-    // The button answers the only question being asked — did my click do
-    // anything — and nothing is spent while Cloudflare is still thinking.
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: /sending/i })).toBeDisabled(),
-    );
-    expect(signInWithPhoneNumber).not.toHaveBeenCalled();
-
-    // No error, and above all no red line telling a customer about a security
-    // check they did not ask about and cannot do anything about.
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(screen.queryByText(/security check/i)).not.toBeInTheDocument();
-
-    // Cloudflare answers; the send the customer already asked for goes out.
-    emitTurnstile!('tok');
-    await waitFor(() => expect(signInWithPhoneNumber).toHaveBeenCalledTimes(1));
-  });
-
-  it('gives up on a Turnstile that never answers, in the usual words', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    turnstileEnabled.value = true;
-    render(<PhoneVerify phone={PHONE} onVerified={vi.fn()} />);
-
-    fireEvent.click(screen.getByRole('button', { name: /send code/i }));
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(16_000);
-    });
-
-    const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent(/unavailable/i);
-    // Still nothing bought, and still nothing said about bot checks.
-    expect(signInWithPhoneNumber).not.toHaveBeenCalled();
-    expect(alert).not.toHaveTextContent(/security check/i);
-  });
-
-  it('spends the Turnstile solution it already has without waiting', async () => {
-    turnstileEnabled.value = true;
-    render(<PhoneVerify phone={PHONE} onVerified={vi.fn()} />);
-    emitTurnstile!('tok');
 
     await sendOnce();
 
     expect(signInWithPhoneNumber).toHaveBeenCalledTimes(1);
-    expect(verifyPhone).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('hands the server the Firebase receipt and nothing else', async () => {
+    const getIdToken = vi.fn().mockResolvedValue('id-token');
+    signInWithPhoneNumber.mockResolvedValue({
+      confirm: vi.fn().mockResolvedValue({ user: { getIdToken } }),
+    });
+    verifyPhone.mockResolvedValue({ phone: PHONE, verified: true });
+    const onVerified = vi.fn();
+    render(<PhoneVerify phone={PHONE} onVerified={onVerified} />);
+
+    await sendOnce();
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }));
+
+    await waitFor(() => expect(onVerified).toHaveBeenCalledWith(PHONE));
+    expect(verifyPhone).toHaveBeenCalledWith('id-token');
   });
 });
 

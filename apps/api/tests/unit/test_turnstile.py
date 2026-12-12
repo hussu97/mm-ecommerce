@@ -155,3 +155,43 @@ async def test_a_signed_in_customer_resetting_their_own_password_is_not_challeng
     await call("customer@example.com", "SOMEONE.ELSE@example.com")
     await call(None, "customer@example.com")
     assert len(asked) == 2, "a guest or a third-party address must still be asked"
+
+
+async def test_phone_verification_is_not_behind_turnstile(monkeypatch):
+    """
+    Regression, 2026-12-12. Real iPhones often never got a Turnstile token, and
+    the phone panel waited for one before it would send the SMS — so customers
+    were told "Verification is unavailable right now" and lost the new-customer
+    discount. What gates the ledger write is the Firebase ID token's signature,
+    audience and age; a Cloudflare check that refuses everything must not stop
+    a genuine receipt from being recorded.
+    """
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.api.v1 import auth
+
+    monkeypatch.setattr(settings, "TURNSTILE_SECRET_KEY", FAIL)
+    challenged: list[str] = []
+
+    async def spy(_request, _token):
+        challenged.append("challenged")
+
+    monkeypatch.setattr(auth, "_require_human", spy)
+    fb = auth.firebase_auth_service
+    monkeypatch.setattr(fb, "is_enabled", lambda: True)
+    monkeypatch.setattr(
+        fb,
+        "verify_id_token",
+        AsyncMock(return_value=SimpleNamespace(phone="+971501234567")),
+    )
+    monkeypatch.setattr(fb, "record_verification", AsyncMock())
+
+    request = SimpleNamespace(client=SimpleNamespace(host="203.0.113.7"), headers={})
+    body = auth.PhoneVerifyRequest(firebase_id_token="id-token")
+    result = await auth.verify_phone.__wrapped__(
+        request=request, data=body, db=None, current_user=None
+    )
+
+    assert result.phone == "+971501234567"
+    assert challenged == [], "verify-phone asked for a Turnstile token again"

@@ -315,10 +315,9 @@ export const authApi = {
       `/auth/phone-verified?phone=${encodeURIComponent(phone)}`,
     ),
 
-  verifyPhone: (firebaseIdToken: string, turnstileToken?: string | null) =>
+  verifyPhone: (firebaseIdToken: string) =>
     api.post<{ phone: string; verified: boolean }>('/auth/verify-phone', {
       firebase_id_token: firebaseIdToken,
-      turnstile_token: turnstileToken ?? null,
     }),
 
   register: (data: {

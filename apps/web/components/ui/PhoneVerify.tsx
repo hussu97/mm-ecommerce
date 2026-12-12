@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 
-import { Turnstile, isTurnstileEnabled } from '@/components/ui/Turnstile';
 import { analytics, type Surface } from '@/lib/analytics';
 import { authApi } from '@/lib/api';
 import { getFirebaseAuth, getRecaptchaVerifier, isFirebaseConfigured } from '@/lib/firebase';
@@ -18,10 +17,16 @@ import { Icon } from '@/components/ui/Icon';
  * they liked from this component and the server would refuse it, because what
  * it checks is a signature and an audience, not our word for it.
  *
- * Two bot checks run in this flow and only one is ours. Firebase's web SDK will
- * not send an SMS without an `AppVerifier`, so its reCAPTCHA is unavoidable;
- * ours is invisible and guards the endpoint that records the result. Both are
- * configured to be silent, so the customer normally sees neither.
+ * One bot check runs in this flow, and it is Google's. Firebase's web SDK will
+ * not send an SMS without an `AppVerifier`, so its reCAPTCHA runs before every
+ * send — invisible for most people, and able to show a challenge to the rest.
+ * Cloudflare Turnstile used to sit in front of it as well, and was removed on
+ * 2026-12-12: on real iPhones it often produced no token at all, so the send
+ * waited 15 seconds and failed with "Verification is unavailable right now"
+ * before Google was ever asked. Server logs showed the same thing on the signup
+ * form ("no token supplied"). It guarded nothing the reCAPTCHA and the server's
+ * signature check do not already guard, and it was costing real customers the
+ * new-customer discount.
  *
  * **Every send costs money.** `signInWithPhoneNumber` goes browser→Google, so
  * our server is not in the path and cannot rate limit it; Firebase bills per SMS
@@ -61,15 +66,6 @@ const RESEND_COOLDOWN_SECONDS = 60;
  */
 const MAX_SENDS = 3;
 
-/**
- * How long a send will wait for Cloudflare before calling it broken.
- *
- * Long enough to cover a slow connection solving an invisible challenge, short
- * enough that a customer is not left watching a pending button on a page where
- * the check will never complete because something is blocking it.
- */
-const TURNSTILE_WAIT_MS = 15_000;
-
 export function PhoneVerify({
   phone,
   onVerified,
@@ -101,22 +97,6 @@ export function PhoneVerify({
   const [step, setStep] = useState<Step>('idle');
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
-
-  /**
-   * Cloudflare's answer, in a ref rather than state.
-   *
-   * `send` needs to *wait* on this, and awaiting a value that only arrives via
-   * a re-render means either an extra effect or a stale closure. A ref is read
-   * at the moment it is needed, which is exactly the semantics wanted here.
-   * Nothing renders from it, so nothing is lost by it not being state.
-   */
-  const turnstileRef = useRef<string | null>(null);
-  const handleTurnstile = useCallback((token: string) => {
-    // Turnstile emits '' when a solution expires as well as on failure, and an
-    // expired token is worse than none: the API rejects it as
-    // `timeout-or-duplicate` after the SMS has already been paid for.
-    turnstileRef.current = token || null;
-  }, []);
 
   // Firebase hands back a confirmation object, not a token — the code is
   // checked against it, so it has to survive between the two steps.
@@ -201,10 +181,6 @@ export function PhoneVerify({
    * The spend guards deliberately survive: `sends` and the cooldown are about
    * how many messages this panel may buy, and a mistyped digit does not make
    * the next SMS cheaper. Retyping the number is not a way to earn three more.
-   *
-   * Cloudflare's solution survives too. It attests to a browser, not to a phone
-   * number, and it is still the same browser — making somebody re-solve a bot
-   * check for correcting a typo is a penalty for our benefit, not theirs.
    */
   const resetFlow = useCallback(() => {
     confirmationRef.current = null;
@@ -232,22 +208,6 @@ export function PhoneVerify({
   // offer verification, not one where the button is broken.
   if (!isFirebaseConfigured()) return null;
 
-  /**
-   * Cloudflare's solution, once it arrives, or `null` if it never does.
-   *
-   * Polled rather than awaited on a promise because the token can also be
-   * *replaced* — Turnstile re-issues on expiry — and the useful question is
-   * "is there a valid one right now", asked repeatedly, not "tell me once".
-   */
-  const waitForTurnstile = async (): Promise<string | null> => {
-    const deadline = Date.now() + TURNSTILE_WAIT_MS;
-    while (Date.now() < deadline) {
-      if (turnstileRef.current) return turnstileRef.current;
-      await new Promise((resolve) => setTimeout(resolve, 120));
-    }
-    return null;
-  };
-
   const send = async () => {
     // Cheap refusals first, before anything is spent. The buttons are disabled
     // in these states too; this is the guard that holds when they are not —
@@ -264,29 +224,6 @@ export function PhoneVerify({
     // Set before anything is awaited, so the button says "Sending…" from the
     // instant it is pressed rather than after the first round trip.
     setStep('sending');
-
-    // Our bot check sits in front of the *paid* action rather than only in
-    // front of the ledger write. It stops a script driving this component; it
-    // does not stop one driving Google directly, which is App Check's job.
-    //
-    // Cloudflare normally answers before anyone can reach this button, but on a
-    // slow connection it is a race — and losing that race is not the customer's
-    // problem to read about. This used to refuse the click and print "Still
-    // running the security check" in red, which told them about a mechanism
-    // they never asked for, in the styling of an error, for something that was
-    // not wrong and needed nothing from them. Now it simply waits, behind the
-    // pending button they are already looking at.
-    if (isTurnstileEnabled() && !turnstileRef.current) {
-      const solved = await waitForTurnstile();
-      if (!solved) {
-        // Genuinely broken now — blocked, offline, or Cloudflare down. This one
-        // is worth saying, and it is said the way every other failure here is.
-        analytics.phoneVerifySendFailed({ surface, reason: 'unavailable' });
-        setError(label('verify.unavailable', 'Verification is unavailable right now.'));
-        setStep('idle');
-        return;
-      }
-    }
 
     // A proof belongs to the number, not to the panel it was made in, and it
     // outlives this component by `PHONE_VERIFICATION_TTL_SECONDS`. Asking costs
@@ -369,7 +306,7 @@ export function PhoneVerify({
       // The server is the only thing whose answer counts. It re-verifies the
       // signature and the audience, and returns the number *it* read out of the
       // token — which is what we hand back, rather than what was typed.
-      const result = await authApi.verifyPhone(idToken, turnstileRef.current);
+      const result = await authApi.verifyPhone(idToken);
       analytics.phoneVerifySucceeded({ surface });
       setStep('done');
       onVerified(result.phone);
@@ -466,7 +403,7 @@ export function PhoneVerify({
           disabled={!phone || step === 'sending' || cooldown > 0 || sends >= MAX_SENDS}
           className="bg-primary text-white text-xs uppercase tracking-widest px-4 py-2 self-start disabled:opacity-50"
         >
-          {/* "Sending…" covers the Cloudflare wait as well as the send itself.
+          {/* "Sending…" covers Google's reCAPTCHA as well as the send itself.
               Both are the same answer to the only question being asked, which is
               whether the button did anything. */}
           {step === 'sending'
@@ -476,8 +413,6 @@ export function PhoneVerify({
               : label('verify.send_code', 'Send code')}
         </button>
       )}
-
-      {isTurnstileEnabled() && <Turnstile onToken={handleTurnstile} />}
 
       {error && (
         <p role="alert" className="text-xs text-red-600">
