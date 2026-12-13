@@ -100,7 +100,11 @@ Accepted / open (route-level, not MCP's to fix — rule 12):
   handover. Prod check first: all 93 tills of the last 30 days met both rules,
   and no active register user lacks a branch, so nobody is locked out.
   `tests/integration/test_till_open_scope.py`, mutation-tested.
-- `open_order` still has no branch-membership check (open).
+- [x] `open_order` (fixed 2026-12-13): caller assigned to the branch; till,
+  terminal and table must be the branch's. All 763 counter sales of the last 30
+  days already met every rule (they arrive through counter sync, which was
+  already device-scoped). `tests/integration/test_pos_order_open_scope.py`,
+  mutation-tested.
 - Some GETs write (stamps, lazy creation); a read-only connection can trigger them.
 - OAuth endpoint rate limits are per address, and every Claude user shares the
   connector egress.

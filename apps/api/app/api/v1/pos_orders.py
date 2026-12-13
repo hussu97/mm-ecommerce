@@ -31,6 +31,7 @@ from app.models import (
     OrderStatusEnum,
     PosOrderStatusEnum,
     PosTable,
+    Section,
     StatusSourceEnum,
     Till,
     acting_as,
@@ -72,8 +73,9 @@ from app.services import (
     option_snapshot,
 )
 from app.services.delivery import address_format, driver_proximity
+from app.services.inventory.access_service import assert_branch_access
 from app.services.orders import order_lifecycle, order_service
-from app.services.pos import pos_order_service, pos_orders_etag
+from app.services.pos import pos_order_service, pos_orders_etag, till_service
 
 logger = logging.getLogger(__name__)
 
@@ -398,7 +400,23 @@ async def open_order(
     user: User = Depends(require("pos.register.access")),
 ):
     branch = await crud_service.get_or_404(db, Branch, data.branch_id)
+    # Every id in the body is checked against the branch, as `/tills/open` does:
+    # the caller must work here, and the till, terminal and table must be this
+    # branch's. Otherwise anyone with register access could ring a check up at a
+    # shop they do not work at, into another branch's drawer or floor plan.
+    await assert_branch_access(db, user, branch.id)
     till = await _resolve_till(db, data.till_id, user=user)
+    if till is not None and till.branch_id != branch.id:
+        raise ForbiddenError("This till is at another branch")
+    await till_service.require_register_at_branch(db, data.device_id, branch)
+    if data.table_id is not None:
+        table_branch = await db.scalar(
+            select(Section.branch_id)
+            .join(PosTable, PosTable.section_id == Section.id)
+            .where(PosTable.id == data.table_id)
+        )
+        if table_branch != branch.id:
+            raise ForbiddenError("This table is not at this branch")
     order = await pos_order_service.open_order(
         db,
         branch=branch,
