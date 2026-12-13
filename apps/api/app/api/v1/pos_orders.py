@@ -73,7 +73,11 @@ from app.services import (
     option_snapshot,
 )
 from app.services.delivery import address_format, driver_proximity
-from app.services.inventory.access_service import assert_branch_access
+from app.services.inventory.access_service import (
+    assert_branch_access,
+    branch_filter,
+    is_estate_wide,
+)
 from app.services.orders import order_lifecycle, order_service
 from app.services.pos import pos_order_service, pos_orders_etag, till_service
 
@@ -287,18 +291,29 @@ async def list_orders(
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(require("orders.read")),
+    user: User = Depends(require("orders.read")),
     # Injected by FastAPI; defaulted so a test can call the handler directly.
     request: Request = None,  # type: ignore[assignment]
     response: Response = None,  # type: ignore[assignment]
 ):
+    # Before the ETag short-cut: a branch the caller does not work at is
+    # refused, and with no branch a branch-bound caller sees only their own.
+    scope = await branch_filter(db, user, Order.branch_id, branch_id)
     # A register that opted in (`X-POS-ETag: 1`) and still holds the answer is
     # told so before a single order is loaded — see `pos_orders_etag`. The
     # generation is read *before* the orders: a write that lands in between
     # bumps it after this read, so the token handed out below can only ever be
     # older than the rows it describes, never newer.
     etag_key = None
-    if request is not None and pos_orders_etag.wants_etag(request.headers):
+    # The ETag names the generation of the rows a query string selects; a
+    # branch-bound caller asking for every branch gets a narrower answer than
+    # the same query string from an estate-wide one, so no token for it.
+    cacheable = branch_id is not None or is_estate_wide(user)
+    if (
+        cacheable
+        and request is not None
+        and pos_orders_etag.wants_etag(request.headers)
+    ):
         etag_key = await pos_orders_etag.list_key(
             branch_id, request.query_params.multi_items()
         )
@@ -314,8 +329,8 @@ async def list_orders(
     stmt = select(Order).where(
         Order.is_pos.is_(True), pos_order_service.paid_for_clause()
     )
-    if branch_id:
-        stmt = stmt.where(Order.branch_id == branch_id)
+    if scope is not None:
+        stmt = stmt.where(scope)
     if business_date:
         stmt = stmt.where(Order.business_date == business_date)
     if pos_status:
@@ -788,7 +803,7 @@ async def dispatch_board(
     branch_id: uuid.UUID | None = None,
     unassigned_only: bool = False,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(require("orders.read")),
+    user: User = Depends(require("orders.read")),
 ):
     """
     Open delivery orders, oldest first — the driver dispatch queue.
@@ -802,8 +817,9 @@ async def dispatch_board(
         Order.pos_status.in_(sorted(pos_order_service.OPEN_STATUSES)),
         pos_order_service.paid_for_clause(),
     )
-    if branch_id:
-        stmt = stmt.where(Order.branch_id == branch_id)
+    scope = await branch_filter(db, user, Order.branch_id, branch_id)
+    if scope is not None:
+        stmt = stmt.where(scope)
     if unassigned_only:
         stmt = stmt.where(Order.driver_id.is_(None))
     stmt = stmt.options(
@@ -865,9 +881,10 @@ async def _serialise_ticket(
 async def open_checks(
     branch_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(require("orders.read")),
+    user: User = Depends(require("orders.read")),
 ):
     """Every check still open at a branch — the POS floor/tab view."""
+    await assert_branch_access(db, user, branch_id)
     stmt = (
         select(Order)
         .where(

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -76,7 +77,7 @@ async def _in_kitchen(db, branch_id) -> set:
         limit=200,
         offset=0,
         db=db,
-        _=None,
+        user=SimpleNamespace(is_admin=True, role=None),
     )
     return {row.id for row in rows}
 

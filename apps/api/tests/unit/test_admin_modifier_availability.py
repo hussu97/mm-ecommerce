@@ -67,6 +67,11 @@ async def _call(monkeypatch, user, **payload):
     monkeypatch.setattr(availability_service, "set_option_stock", set_option_stock)
     monkeypatch.setattr(products_api.catalogue_cache, "retire", AsyncMock())
     monkeypatch.setattr(products_api.audit_service, "log_action", AsyncMock())
+    # Branch membership is a database question; it is covered against real
+    # Postgres in tests/integration/test_pos_branch_scope.py.
+    monkeypatch.setattr(
+        products_api.access_service, "assert_branch_access", AsyncMock()
+    )
     monkeypatch.setattr(
         products_api.grubops_service, "push_change_in_background", lambda **_: None
     )

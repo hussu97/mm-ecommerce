@@ -75,7 +75,12 @@ from app.schemas.pos_counter import (
     QuarantineResolveRequest,
 )
 from app.schemas.pos_order import PosOrderResponse
-from app.services.pos import counter_bundle_service, counter_ingest_service
+from app.services.inventory.access_service import assert_branch_access
+from app.services.pos import (
+    counter_bundle_service,
+    counter_ingest_service,
+    till_service,
+)
 
 from .devices import get_current_device
 from .pos_orders import _serialise
@@ -198,6 +203,9 @@ async def promote_check(
     branch = await db.get(Branch, data.branch_id, options=branch_joined_loads())
     if branch is None or branch.deleted_at is not None:
         raise NotFoundError("Branch not found")
+    # The same scoping as `POST /pos/orders`: the caller works here, and the
+    # till and terminal named in the body are this branch's.
+    await assert_branch_access(db, user, branch.id)
     till = None
     if data.till_id is not None:
         till = await db.get(Till, data.till_id)
@@ -205,6 +213,9 @@ async def promote_check(
             raise NotFoundError("Till not found")
         if till.user_id != user.id and not user.is_admin:
             raise ForbiddenError("This till belongs to another user")
+        if till.branch_id != branch.id:
+            raise ForbiddenError("This till is at another branch")
+    await till_service.require_register_at_branch(db, data.device_id, branch)
     existed = await db.get(Order, data.id) is not None
     try:
         order = await counter_ingest_service.promote(

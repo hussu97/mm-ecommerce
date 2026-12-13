@@ -105,6 +105,20 @@ Accepted / open (route-level, not MCP's to fix — rule 12):
   days already met every rule (they arrive through counter sync, which was
   already device-scoped). `tests/integration/test_pos_order_open_scope.py`,
   mutation-tested.
+- [x] Remaining register routes that trusted a branch (2026-12-13), via
+  `access_service.branch_filter` (named branch must be the caller's; none =
+  estate for admins/super-admins, own branches for everyone else):
+  product + modifier availability (not waived for `catalogue.manage`, which
+  the cashier role holds), `/pos/counter/promote` (branch, till, device),
+  employee-code check, order list, dispatch board, open checks, terminals and
+  stock dashboards, sales forecast. `tests/integration/test_pos_branch_scope.py`
+  fails on the old code. Left estate-wide by design: console configuration
+  routes (branches, devices, printers, kitchen flows, promotions, staff,
+  settings, menu groups); menu/promotion reads; `/tills` (already per-user);
+  `/pos/counter/sales` (device-authenticated).
+- Open: routes that take an order/till id (not a branch id) — e.g. `GET
+  /pos/orders/{id}` and the check mutations — do not check the order's branch
+  against the caller.
 - Some GETs write (stamps, lazy creation); a read-only connection can trigger them.
 - OAuth endpoint rate limits are per address, and every Claude user shares the
   connector egress.

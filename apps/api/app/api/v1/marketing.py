@@ -26,6 +26,7 @@ from app.schemas.marketing import (  # noqa: F401 — re-exported for older impo
     check_branch_modes,
     check_employee_fields,
 )
+from app.services.inventory.access_service import assert_branch_access
 from app.services.pos import auto_promotion_service, employee_code_service
 
 from .pos_config import build_crud_router
@@ -176,7 +177,7 @@ async def available_promotions(
 async def check_employee_code(
     data: EmployeeCodeCheckRequest,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(require("pos.promotions.apply")),
+    user: User = Depends(require("pos.promotions.apply")),
 ):
     """Check a staff member's employee code for an employee coupon before the
     register selects it: 422, in words the cashier can read out, if the code
@@ -186,8 +187,12 @@ async def check_employee_code(
     or not; the code is checked again when the coupon is set
     (`PUT /pos/orders/{id}/coupon`) or the sale is synced, and on every
     re-price."""
-    promotion = await db.get(Promotion, data.promotion_id)
     branch = await db.get(Branch, data.branch_id)
+    # It answers with a colleague's name and allowance, so only for a branch
+    # the caller works at — asked before anything about the promotion.
+    if branch is not None:
+        await assert_branch_access(db, user, branch.id)
+    promotion = await db.get(Promotion, data.promotion_id)
     if promotion is None or branch is None:
         raise UnprocessableError("The employee discount does not run at this branch")
     checked = await employee_code_service.check(

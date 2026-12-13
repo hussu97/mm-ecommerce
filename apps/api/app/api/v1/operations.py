@@ -1722,7 +1722,7 @@ class TerminalsDashboard(BaseModel):
 async def terminals_dashboard(
     branch_id: uuid.UUID | None = None,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(require("dashboard.access")),
+    user: User = Depends(require("dashboard.access")),
 ):
     """
     Every POS machine, one row each: is it online, whose shift is on it, and what
@@ -1745,8 +1745,9 @@ async def terminals_dashboard(
     """
 
     branch_filters = [Branch.is_active.is_(True), Branch.deleted_at.is_(None)]
-    if branch_id:
-        branch_filters.append(Branch.id == branch_id)
+    scope = await access_service.branch_filter(db, user, Branch.id, branch_id)
+    if scope is not None:
+        branch_filters.append(scope)
     # Only the branch's own columns are read; skip its default eager loads.
     branches = list(
         (await db.execute(select(Branch).where(*branch_filters).options(lazyload("*"))))
@@ -1919,7 +1920,7 @@ async def terminals_dashboard(
 async def inventory_dashboard(
     branch_id: uuid.UUID | None = None,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(require("dashboard.access")),
+    user: User = Depends(require("dashboard.access")),
 ):
     """Stock health at a glance: value on hand and what needs reordering."""
 
@@ -1931,9 +1932,10 @@ async def inventory_dashboard(
             InventoryItem.is_active.is_(True),
         )
     )
-    if branch_id:
+    scope = await access_service.branch_filter(db, user, Warehouse.branch_id, branch_id)
+    if scope is not None:
         stmt = stmt.join(Warehouse, Warehouse.id == InventoryLevel.warehouse_id).where(
-            Warehouse.branch_id == branch_id
+            scope
         )
 
     total_value = Decimal("0")

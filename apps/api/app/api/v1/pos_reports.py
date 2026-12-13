@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_db
-from app.core.exceptions import BadRequestError
+from app.core.exceptions import BadRequestError, ForbiddenError
 from app.core.money import money
 from app.core.permissions import require
 from app.models.user import User
@@ -21,6 +21,7 @@ from app.schemas.reports import (
     VatLedgerRow,
 )
 from app.services import vat_ledger
+from app.services.inventory.access_service import assert_branch_access, is_estate_wide
 from app.services.pos import daily_sales_email, pos_reports
 
 router = APIRouter()
@@ -207,9 +208,15 @@ async def sales_predictions(
     days_ahead: int = Query(7, ge=1, le=30),
     branch_id: uuid.UUID | None = None,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(require("reports.sales")),
+    user: User = Depends(require("reports.sales")),
 ):
     """Forecast the coming days from each weekday's own history."""
+    # The forecast is one branch's or the whole estate's; the estate is for an
+    # estate-wide caller, and a branch must be one the caller works at.
+    if branch_id is not None:
+        await assert_branch_access(db, user, branch_id)
+    elif not is_estate_wide(user):
+        raise ForbiddenError("Choose one of your branches for a sales forecast")
     return await pos_reports.sales_predictions(
         db, branch_id=branch_id, days_ahead=days_ahead
     )

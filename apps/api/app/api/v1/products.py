@@ -43,6 +43,7 @@ from app.services.catalog import (
     product_service,
 )
 from app.services.grubops import grubops_service
+from app.services.inventory import access_service
 
 logger = logging.getLogger(__name__)
 
@@ -624,6 +625,11 @@ async def set_branch_availability(
     branch = await db.get(Branch, data.branch_id)
     if branch is None or branch.deleted_at is not None:
         raise NotFoundError("Branch not found")
+    # Either permission says what may be changed; this says where. Not waived
+    # for `catalogue.manage`: the cashier role carries it, so it would let any
+    # cashier switch items off at every shop. Estate-wide is a console admin or
+    # a super-admin role.
+    await access_service.assert_branch_access(db, user, branch.id)
 
     product = await db.get(Product, product_id)
     if product is None:
@@ -748,6 +754,11 @@ async def set_modifier_option_availability(
     branch = await db.get(Branch, data.branch_id)
     if branch is None or branch.deleted_at is not None:
         raise NotFoundError("Branch not found")
+    # Either permission says what may be changed; this says where. Not waived
+    # for `catalogue.manage`: the cashier role carries it, so it would let any
+    # cashier switch items off at every shop. Estate-wide is a console admin or
+    # a super-admin role.
+    await access_service.assert_branch_access(db, user, branch.id)
 
     option = await db.get(ModifierOption, option_id)
     if option is None:
