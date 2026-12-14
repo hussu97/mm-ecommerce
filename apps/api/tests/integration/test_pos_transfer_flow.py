@@ -605,6 +605,32 @@ async def test_cancelling_a_pending_order_moves_no_stock(env):
             await transfer_service.mark_transfer_sent(db, transfer=child, user=user)
 
 
+async def test_the_till_cancels_one_leg_and_cannot_cancel_it_twice(env):
+    _engine, Session, ids = env
+    async with Session() as db:
+        order = await _order(db, ids, 120, override=True)
+        await db.commit()
+        order_id = order.id
+        child_id = order.children[0].id
+
+    async with Session() as db:
+        user = await db.get(User, ids.user)
+        leg = await transfer_service.cancel_transfer(
+            db, transfer_id=child_id, user=user
+        )
+        await db.commit()
+        assert leg.status == TransferStatusEnum.CANCELLED.value
+
+    async with Session() as db:
+        order = await transfer_service.load_transfer_order(db, order_id)
+        assert order.status == TransferOrderStatusEnum.CANCELLED.value
+        # Its only leg is gone, so the +20 top-up is reversed too.
+        assert await _level(db, ids.item, ids.source_wh) == Decimal("100")
+        user = await db.get(User, ids.user)
+        with pytest.raises(ConflictError):
+            await transfer_service.cancel_transfer(db, transfer_id=child_id, user=user)
+
+
 async def test_cancelling_reverses_an_override_topup_that_never_shipped(env):
     """Cancelling instead of sending must not leave the create-time top-up behind
     as phantom stock on the source."""

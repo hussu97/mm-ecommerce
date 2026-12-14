@@ -899,6 +899,26 @@ async def pos_send_transfer(
 
 
 @pos_transfers_router.post(
+    "/transfers/{transfer_id}/cancel", response_model=TransferResponse
+)
+async def pos_cancel_transfer(
+    transfer_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require("inventory.transfers.manage")),
+):
+    """Cancel one outgoing leg the source till has not sent. Gated on the broad
+    transfers permission, not ``send``: packing a leg is a cashier's job, voiding
+    what the office raised is a manager's. Moves no stock beyond reversing a
+    create-time shortfall top-up that will now never ship."""
+    transfer = await transfer_service.load_transfer(db, transfer_id)
+    await access_service.assert_branch_access(db, user, transfer.source_branch_id)
+    transfer = await transfer_service.cancel_transfer(
+        db, transfer_id=transfer_id, user=user
+    )
+    return await _serialise_child(db, transfer)
+
+
+@pos_transfers_router.post(
     "/transfers/{transfer_id}/receive", response_model=TransferResponse
 )
 async def pos_receive_transfer(

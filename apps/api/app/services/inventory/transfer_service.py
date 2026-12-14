@@ -730,40 +730,62 @@ async def create_return_order(
 async def cancel_transfer_order(
     db: AsyncSession, *, order_id: uuid.UUID, user: User
 ) -> TransferOrder:
-    """Void every leg of an order that has not shipped yet. Moves no stock of its
-    own: a pending leg never moved any, and legs already sent or received are left
-    exactly as they are (they are history, undone by a return, not a cancel).
-
-    The one stock effect is the create-time shortfall top-up. With no leg left
-    pending nothing can ship against it any more, so the part of it that never
-    left is reversed, the same way the last send does it. That runs under the
-    source's inventory lock, as it does inside ``mark_transfer_sent``.
-    """
+    """Void every leg of an order that has not shipped yet — the console's
+    cancel. Legs already sent or received are left exactly as they are (they
+    are history, undone by a return, not a cancel). See ``_cancel_legs``."""
     order = await load_transfer_order(db, order_id)
-    pending_ids = [
+    pending = [
         c.id for c in order.children if c.status == TransferStatusEnum.PENDING.value
     ]
-    cancelled = 0
-    for child_id in pending_ids:
-        # Lock and re-check: the source till may have sent this leg while the
-        # request waited for the lock.
-        child = await _lock_transfer(db, child_id)
-        if (
-            child.status != TransferStatusEnum.PENDING.value
-            or child.sent_transaction_id is not None
-        ):
-            continue
-        child.status = TransferStatusEnum.CANCELLED.value
-        cancelled += 1
-    if not cancelled:
+    if not await _cancel_legs(db, order, pending, user):
         raise ConflictError(
             "Nothing left to cancel: every leg of this order has already been sent"
         )
-    await db.flush()
-    await _recompute_parent_status(db, order_id)
-    await source_event_service.lock_branch_inventory(db, order.source_branch_id)
-    await _reverse_unshipped_shortfall_topups(db, order_id, user)
     return await load_transfer_order(db, order_id)
+
+
+async def cancel_transfer(
+    db: AsyncSession, *, transfer_id: uuid.UUID, user: User
+) -> Transfer:
+    """Void one leg that has not shipped — the source till's cancel, which works
+    a leg at a time because that is what its outgoing list shows."""
+    transfer = await load_transfer(db, transfer_id)
+    order = await load_transfer_order(db, transfer.transfer_order_id)
+    if not await _cancel_legs(db, order, [transfer_id], user):
+        raise ConflictError("This transfer has already been sent or cancelled")
+    return await load_transfer(db, transfer_id)
+
+
+async def _cancel_legs(
+    db: AsyncSession, order: TransferOrder, leg_ids: list[uuid.UUID], user: User
+) -> int:
+    """Cancel the given legs that are still pending; return how many were.
+
+    Moves no stock of its own: a pending leg never moved any. The one stock
+    effect is the create-time shortfall top-up — once no leg is left pending
+    nothing can ship against it, so the part that never left is reversed, the
+    same way the last send does it, under the source's inventory lock as inside
+    ``mark_transfer_sent``.
+    """
+    cancelled = 0
+    for leg_id in leg_ids:
+        # Lock and re-check: the source till may have sent this leg while the
+        # request waited for the lock.
+        leg = await _lock_transfer(db, leg_id)
+        if (
+            leg.status != TransferStatusEnum.PENDING.value
+            or leg.sent_transaction_id is not None
+        ):
+            continue
+        leg.status = TransferStatusEnum.CANCELLED.value
+        cancelled += 1
+    if not cancelled:
+        return 0
+    await db.flush()
+    await _recompute_parent_status(db, order.id)
+    await source_event_service.lock_branch_inventory(db, order.source_branch_id)
+    await _reverse_unshipped_shortfall_topups(db, order.id, user)
+    return cancelled
 
 
 async def mark_transfer_sent(
