@@ -506,6 +506,10 @@ export const inventoryApi = {
     api.get<TransferOrder>(`/inventory/transfer-orders/${id}`),
   createTransferOrder: (body: TransferOrderCreate) =>
     api.post<TransferOrder>('/inventory/transfer-orders', body),
+  // Voids every leg not yet sent; sent/received legs are kept. Moves no stock
+  // beyond reversing a create-time shortfall top-up that will now never ship.
+  cancelTransferOrder: (id: string) =>
+    api.post<TransferOrder>(`/inventory/transfer-orders/${id}/cancel`, {}),
   transferOrderReport: (id: string) =>
     api.get<TransferOrderReport>(`/inventory/transfer-orders/${id}/report`),
 

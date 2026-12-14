@@ -235,13 +235,13 @@ async def _reverse_unshipped_shortfall_topups(
     ADJ-003147/ADJ-003148: two lines topped up +2 each, then sent 0, leaving +2
     each on the source's books).
 
-    Once no child is ``pending`` — every leg has been sent; there is no cancel
-    path today — compare each topped-up item's total top-up against what actually
-    left across the order's children and reverse the excess with a matching
-    negative ``QUANTITY_ADJUSTMENT`` under the same ``adjustment_group_id`` so the
-    report reads the top-up and its reversal together. This only ever runs during
-    a send (a receive cannot clear the last pending child), so the source's
-    inventory lock ``mark_transfer_sent`` holds is still in force.
+    Once no child is ``pending`` — every leg has been sent or cancelled — compare
+    each topped-up item's total top-up against what actually left across the
+    order's children and reverse the excess with a matching negative
+    ``QUANTITY_ADJUSTMENT`` under the same ``adjustment_group_id`` so the report
+    reads the top-up and its reversal together. Only a send or a cancel can clear
+    the last pending child (a receive cannot), and both callers hold the source's
+    inventory lock when they call this.
 
     Guards that keep this from writing a *different* wrong number:
     * a physical count or opening balance for the item after the top-up already
@@ -725,6 +725,45 @@ async def create_return_order(
 
 
 # ─── Movement ─────────────────────────────────────────────────────────────────
+
+
+async def cancel_transfer_order(
+    db: AsyncSession, *, order_id: uuid.UUID, user: User
+) -> TransferOrder:
+    """Void every leg of an order that has not shipped yet. Moves no stock of its
+    own: a pending leg never moved any, and legs already sent or received are left
+    exactly as they are (they are history, undone by a return, not a cancel).
+
+    The one stock effect is the create-time shortfall top-up. With no leg left
+    pending nothing can ship against it any more, so the part of it that never
+    left is reversed, the same way the last send does it. That runs under the
+    source's inventory lock, as it does inside ``mark_transfer_sent``.
+    """
+    order = await load_transfer_order(db, order_id)
+    pending_ids = [
+        c.id for c in order.children if c.status == TransferStatusEnum.PENDING.value
+    ]
+    cancelled = 0
+    for child_id in pending_ids:
+        # Lock and re-check: the source till may have sent this leg while the
+        # request waited for the lock.
+        child = await _lock_transfer(db, child_id)
+        if (
+            child.status != TransferStatusEnum.PENDING.value
+            or child.sent_transaction_id is not None
+        ):
+            continue
+        child.status = TransferStatusEnum.CANCELLED.value
+        cancelled += 1
+    if not cancelled:
+        raise ConflictError(
+            "Nothing left to cancel: every leg of this order has already been sent"
+        )
+    await db.flush()
+    await _recompute_parent_status(db, order_id)
+    await source_event_service.lock_branch_inventory(db, order.source_branch_id)
+    await _reverse_unshipped_shortfall_topups(db, order_id, user)
+    return await load_transfer_order(db, order_id)
 
 
 async def mark_transfer_sent(

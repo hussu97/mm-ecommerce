@@ -67452,6 +67452,55 @@
         ]
       }
     },
+    "/api/v1/inventory/transfer-orders/{order_id}/cancel": {
+      "post": {
+        "description": "Cancel every leg of the order that has not been sent yet. Legs already sent\nor received are kept; a create-time shortfall top-up that will now never ship\nis reversed. Needs access to the source branch, the side that raised it.",
+        "operationId": "cancel_transfer_order_api_v1_inventory_transfer_orders__order_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "order_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferOrderResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Cancel Transfer Order",
+        "tags": [
+          "Inventory"
+        ]
+      }
+    },
     "/api/v1/inventory/transfer-orders/{order_id}/report": {
       "get": {
         "description": "The parent report: per-branch children with statuses and movement values,\nplus the mini stock-adjustment report from any override at create time.",

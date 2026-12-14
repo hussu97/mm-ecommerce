@@ -18,7 +18,8 @@ import {
 } from '@/lib/pos-api';
 import type { Branch } from '@/lib/pos-types';
 import { ApiError } from '@/lib/api';
-import { Badge, Spinner } from '@/components/ui';
+import { Badge, Button, Spinner } from '@/components/ui';
+import { useConfirm, useToast } from '@/components/ui/feedback';
 import { formatCost, formatDateTime, formatQuantity } from '@/lib/utils';
 import { transferStatusLabel, transferStatusVariant } from '../../_shared';
 
@@ -51,6 +52,9 @@ export default function TransferOrderDetailPage() {
   const [branches, setBranches] = useState<Branch[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [cancelling, setCancelling] = useState(false);
+  const confirm = useConfirm();
+  const toast = useToast();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -117,6 +121,31 @@ export default function TransferOrderDetailPage() {
   );
 
   const isReturn = order.kind === 'return';
+  const pendingLegs = order.children.filter((c) => c.status === 'pending');
+  const sentLegs = order.children.filter((c) => c.status === 'sent' || c.status === 'closed');
+
+  async function handleCancel() {
+    if (!order) return;
+    const keep = sentLegs.length
+      ? ` ${sentLegs.length} leg${sentLegs.length === 1 ? ' has' : 's have'} already been sent and will be kept.`
+      : '';
+    if (!(await confirm({
+      title: `Cancel ${order.reference}`,
+      message: `Cancel ${pendingLegs.length} unsent leg${pendingLegs.length === 1 ? '' : 's'} (${pendingLegs.map((c) => branchName(c.branch_id)).join(', ')})? The source till will no longer be asked to send ${pendingLegs.length === 1 ? 'it' : 'them'}.${keep} This cannot be undone.`,
+      confirmLabel: 'Cancel transfer',
+      danger: true,
+    }))) return;
+    setCancelling(true);
+    try {
+      await inventoryApi.cancelTransferOrder(order.id);
+      toast.success(`${order.reference} cancelled.`);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : 'Cancel failed.');
+    } finally {
+      setCancelling(false);
+    }
+  }
   const hasSendingVariance = (report?.children ?? []).some((c) => c.has_sending_variance);
   const groups = groupByCategory(order.total_by_item);
   const children = order.children;
@@ -134,6 +163,11 @@ export default function TransferOrderDetailPage() {
           <Badge variant={isReturn ? 'warning' : 'neutral'}>{isReturn ? 'Return' : 'Transfer'}</Badge>
           <Badge variant={transferStatusVariant(order.status)}>{transferStatusLabel(order.status)}</Badge>
           {hasSendingVariance && <Badge variant="danger">Sending variance</Badge>}
+          {!isReturn && pendingLegs.length > 0 && (
+            <Button variant="danger" size="sm" loading={cancelling} onClick={() => void handleCancel()}>
+              {sentLegs.length ? 'Cancel unsent legs' : 'Cancel transfer'}
+            </Button>
+          )}
         </div>
       </div>
 

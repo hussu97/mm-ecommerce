@@ -5695,6 +5695,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/inventory/transfer-orders/{order_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Transfer Order
+         * @description Cancel every leg of the order that has not been sent yet. Legs already sent
+         *     or received are kept; a create-time shortfall top-up that will now never ship
+         *     is reversed. Needs access to the source branch, the side that raised it.
+         */
+        post: operations["cancel_transfer_order_api_v1_inventory_transfer_orders__order_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/inventory/transfer-orders/{order_id}/report": {
         parameters: {
             query?: never;
@@ -37723,6 +37745,37 @@ export interface operations {
         };
     };
     get_transfer_order_api_v1_inventory_transfer_orders__order_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                order_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferOrderResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_transfer_order_api_v1_inventory_transfer_orders__order_id__cancel_post: {
         parameters: {
             query?: never;
             header?: never;

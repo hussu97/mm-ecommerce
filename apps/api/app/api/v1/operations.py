@@ -499,6 +499,23 @@ async def create_transfer_order(
     return await _serialise_order(db, order)
 
 
+@transfer_orders_router.post("/{order_id}/cancel", response_model=TransferOrderResponse)
+async def cancel_transfer_order(
+    order_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require("inventory.transfers.manage")),
+):
+    """Cancel every leg of the order that has not been sent yet. Legs already sent
+    or received are kept; a create-time shortfall top-up that will now never ship
+    is reversed. Needs access to the source branch, the side that raised it."""
+    order = await transfer_service.load_transfer_order(db, order_id)
+    await access_service.assert_branch_access(db, user, order.source_branch_id)
+    order = await transfer_service.cancel_transfer_order(
+        db, order_id=order_id, user=user
+    )
+    return await _serialise_order(db, order)
+
+
 @transfer_orders_router.get("/{order_id}/report", response_model=TransferOrderReport)
 async def get_transfer_order_report(
     order_id: uuid.UUID,

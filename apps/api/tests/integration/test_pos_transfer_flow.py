@@ -22,7 +22,7 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.core.exceptions import BadRequestError
+from app.core.exceptions import BadRequestError, ConflictError
 from app.models.branch import Branch
 from app.models.inventory import (
     InventoryItem,
@@ -32,7 +32,11 @@ from app.models.inventory import (
     Warehouse,
 )
 from app.models.inventory_v2 import BranchInventorySettings
-from app.models.operations import TransferOrder, TransferOrderStatusEnum
+from app.models.operations import (
+    TransferOrder,
+    TransferOrderStatusEnum,
+    TransferStatusEnum,
+)
 from app.models.user import User
 from app.services.inventory import inventory_service, transfer_service
 from tests.integration._stock import seed_stock
@@ -572,6 +576,138 @@ async def test_fully_shipped_override_topup_is_not_reversed(env):
             .all()
         )
         assert reversals == []
+
+
+async def test_cancelling_a_pending_order_moves_no_stock(env):
+    _engine, Session, ids = env
+    async with Session() as db:
+        order = await _order(db, ids, 10)
+        await db.commit()
+        order_id = order.id
+        child_id = order.children[0].id
+
+    async with Session() as db:
+        user = await db.get(User, ids.user)
+        order = await transfer_service.cancel_transfer_order(
+            db, order_id=order_id, user=user
+        )
+        await db.commit()
+        assert order.status == TransferOrderStatusEnum.CANCELLED.value
+        assert order.children[0].status == TransferStatusEnum.CANCELLED.value
+
+    async with Session() as db:
+        assert await _level(db, ids.item, ids.source_wh) == Decimal("100")
+        assert await _level(db, ids.item, ids.dest_wh) == Decimal("0")
+        # The till can no longer ship a cancelled leg.
+        user = await db.get(User, ids.user)
+        child = await transfer_service.load_transfer(db, child_id)
+        with pytest.raises(ConflictError):
+            await transfer_service.mark_transfer_sent(db, transfer=child, user=user)
+
+
+async def test_cancelling_reverses_an_override_topup_that_never_shipped(env):
+    """Cancelling instead of sending must not leave the create-time top-up behind
+    as phantom stock on the source."""
+    _engine, Session, ids = env
+    async with Session() as db:
+        order = await _order(db, ids, 120, override=True)
+        await db.commit()
+        order_id = order.id
+
+    async with Session() as db:
+        assert await _level(db, ids.item, ids.source_wh) == Decimal("120")
+        user = await db.get(User, ids.user)
+        await transfer_service.cancel_transfer_order(db, order_id=order_id, user=user)
+        await db.commit()
+
+    async with Session() as db:
+        # The +20 top-up is reversed: back to the real 100.
+        assert await _level(db, ids.item, ids.source_wh) == Decimal("100")
+
+
+async def test_cancelling_keeps_sent_legs_and_refuses_when_nothing_is_pending(env):
+    _engine, Session, ids = env
+    async with Session() as db:
+        source = await db.get(Branch, ids.source)
+        user = await db.get(User, ids.user)
+        third, _third_wh = await _make_branch(db, "third")
+        await db.flush()
+        third_id = third.id
+        order = await transfer_service.create_transfer_order(
+            db,
+            source_branch=source,
+            user=user,
+            items=[_item(ids.item, [_alloc(ids.dest, 10), _alloc(third_id, 5)])],
+        )
+        await db.commit()
+        order_id = order.id
+        dest_child = next(c.id for c in order.children if c.branch_id == ids.dest)
+
+    try:
+        async with Session() as db:
+            user = await db.get(User, ids.user)
+            child = await transfer_service.load_transfer(db, dest_child)
+            await transfer_service.mark_transfer_sent(db, transfer=child, user=user)
+            await db.commit()
+
+        async with Session() as db:
+            user = await db.get(User, ids.user)
+            order = await transfer_service.cancel_transfer_order(
+                db, order_id=order_id, user=user
+            )
+            await db.commit()
+            by_branch = {c.branch_id: c.status for c in order.children}
+            assert by_branch[ids.dest] == TransferStatusEnum.SENT.value
+            assert by_branch[third_id] == TransferStatusEnum.CANCELLED.value
+            # Only the sent leg is live, so the order reads as sent.
+            assert order.status == TransferOrderStatusEnum.SENT.value
+
+        async with Session() as db:
+            # The shipped 10 stays shipped.
+            assert await _level(db, ids.item, ids.source_wh) == Decimal("90")
+            user = await db.get(User, ids.user)
+            with pytest.raises(ConflictError):
+                await transfer_service.cancel_transfer_order(
+                    db, order_id=order_id, user=user
+                )
+    finally:
+        async with Session() as db:
+            await db.execute(text("SET session_replication_role = 'replica'"))
+            await db.execute(
+                TransferOrder.__table__.delete().where(TransferOrder.id == order_id)
+            )
+            await db.execute(
+                InventoryLevel.__table__.delete().where(
+                    InventoryLevel.warehouse_id.in_(
+                        select(Warehouse.id).where(Warehouse.branch_id == third_id)
+                    )
+                )
+            )
+            await db.execute(
+                InventoryTransactionItem.__table__.delete().where(
+                    InventoryTransactionItem.transaction_id.in_(
+                        select(InventoryTransaction.id).where(
+                            InventoryTransaction.branch_id == third_id
+                        )
+                    )
+                )
+            )
+            await db.execute(
+                InventoryTransaction.__table__.delete().where(
+                    InventoryTransaction.branch_id == third_id
+                )
+            )
+            await db.execute(
+                BranchInventorySettings.__table__.delete().where(
+                    BranchInventorySettings.branch_id == third_id
+                )
+            )
+            await db.execute(
+                Warehouse.__table__.delete().where(Warehouse.branch_id == third_id)
+            )
+            await db.execute(Branch.__table__.delete().where(Branch.id == third_id))
+            await db.execute(text("SET session_replication_role = 'origin'"))
+            await db.commit()
 
 
 async def test_return_ships_from_source_immediately(env):
