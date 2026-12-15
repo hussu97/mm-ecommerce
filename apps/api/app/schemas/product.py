@@ -64,6 +64,9 @@ class ProductModifierLink(BaseModel):
     maximum_options: int = 1
     free_options: int = 0
     unique_options: bool = False
+    #: Offer the group only while this option of another group on the product
+    #: is picked (e.g. a sleeve that fits only "9 Pieces"). Null = always.
+    requires_option_id: UUID | None = None
 
 
 class ProductModifierLinkUpdate(BaseModel):
@@ -75,6 +78,11 @@ class ProductModifierLinkUpdate(BaseModel):
     maximum_options: int | None = Field(None, ge=0)
     free_options: int | None = Field(None, ge=0)
     unique_options: bool | None = None
+    #: Set to make the group conditional on that option; send
+    #: ``clear_requires_option`` to make it unconditional again (a null here
+    #: means "unchanged", like every other field of this patch).
+    requires_option_id: UUID | None = None
+    clear_requires_option: bool = False
 
 
 class ProductCreate(BaseModel):

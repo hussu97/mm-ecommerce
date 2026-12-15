@@ -98,6 +98,17 @@ class ProductModifier(Base, UUIDMixin):
     free_options: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     unique_options: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     display_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    #: When set, this group is offered only while that option — one of another
+    #: group's on the same product — is picked: the Christmas sleeve, which
+    #: fits only the nine-piece box, requires "9 Pieces". Null = always offered.
+    #: Enforced by `modifier_rules`; never pushed to a marketplace, which has no
+    #: way to say it (`portal_options.marketplace_links`). Migration 337.
+    requires_option_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("modifier_options.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
 
     # Relationships
     product: Mapped[Product] = relationship(

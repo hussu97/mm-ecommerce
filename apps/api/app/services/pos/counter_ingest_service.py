@@ -488,6 +488,12 @@ def _bundle_links(product_row: dict, modifiers_by_id: dict[str, dict]) -> list:
                 free_options=int(link["free_options"]),
                 unique_options=bool(link["unique_options"]),
                 display_order=int(link["display_order"]),
+                # Absent from bundles published before migration 337.
+                requires_option_id=(
+                    uuid.UUID(str(link["requires_option_id"]))
+                    if link.get("requires_option_id")
+                    else None
+                ),
                 modifier=SimpleNamespace(
                     name=modifier["name"],
                     translations=modifier.get("translations") or {},

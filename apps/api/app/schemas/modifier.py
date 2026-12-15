@@ -49,6 +49,8 @@ class ProductModifierResponse(BaseModel):
     free_options: int
     unique_options: bool
     display_order: int
+    #: Offer this group only while this option (another group's) is picked.
+    requires_option_id: UUID | None = None
 
 
 class ModifierCreate(BaseModel):

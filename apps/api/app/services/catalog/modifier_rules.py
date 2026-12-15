@@ -81,6 +81,23 @@ def effective_unique(link: ProductModifier) -> bool:
     return bool(link.unique_options) or link.maximum_options <= 1
 
 
+def requires_option(link) -> uuid.UUID | None:
+    """The option that unlocks `link`'s group, or None when always offered.
+
+    `getattr`, because the local-first ingest passes bundle copies of links
+    published before the field existed — those are unconditional.
+    """
+    return getattr(link, "requires_option_id", None)
+
+
+def _option_name(links: list, option_id: uuid.UUID) -> str:
+    for link in links:
+        for option in link.modifier.options:
+            if option.id == option_id:
+                return option.name
+    return "another choice"
+
+
 def describe_requirement(link: ProductModifier, name: str) -> str:
     """
     The one sentence every client uses for an unmet group.
@@ -201,6 +218,17 @@ def resolve_links(
             continue
         picks = by_link.get(link.id, [])
         name = link.modifier.name
+
+        # A conditional group ("Christmas sleeve — only with 9 Pieces") is not
+        # on offer until its unlocking option is picked. Until then its minimum
+        # does not apply, and a pick from it is refused: a sleeve sold onto a
+        # three-piece box is a sleeve that does not fit.
+        required = requires_option(link)
+        if required is not None and required not in merged:
+            if picks:
+                _fail(f"{name} is only available with {_option_name(links, required)}")
+            continue
+
         chosen = sum(quantity for _, quantity in picks)
 
         if chosen < link.minimum_options or chosen > link.maximum_options:

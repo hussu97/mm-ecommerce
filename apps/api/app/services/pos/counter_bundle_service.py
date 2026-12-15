@@ -470,6 +470,7 @@ async def build_body(
                         free_options=link.free_options,
                         unique_options=bool(link.unique_options),
                         display_order=link.display_order,
+                        requires_option_id=link.requires_option_id,
                     )
                     for link in links_by_product.get(p.id, [])
                 ],

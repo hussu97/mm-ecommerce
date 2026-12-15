@@ -73,6 +73,21 @@ def _ar(row: Any) -> str | None:
     return value or getattr(row, "name_localized", None) or None
 
 
+def marketplace_links(product_modifiers: list[Any]) -> list[Any]:
+    """The product's groups a marketplace can be given.
+
+    A conditional group (`requires_option_id` — "sleeve, only with 9 Pieces")
+    is left out: no portal can say "offer this group only when that option is
+    picked", so pushing it would sell the sleeve on every size. It stays a
+    website-and-register choice, where `modifier_rules` enforces it.
+    """
+    return [
+        pm
+        for pm in product_modifiers
+        if getattr(pm, "requires_option_id", None) is None
+    ]
+
+
 def build_groups(
     product_modifiers: list[Any], *, sold_out_option_ids: set[uuid.UUID] | None = None
 ) -> list[PortalGroup]:
@@ -84,7 +99,9 @@ def build_groups(
     carries for the Foodics branches."""
     out = sold_out_option_ids or set()
     groups: list[PortalGroup] = []
-    for pm in sorted(product_modifiers, key=lambda x: x.display_order or 0):
+    for pm in sorted(
+        marketplace_links(product_modifiers), key=lambda x: x.display_order or 0
+    ):
         mod = pm.modifier
         options = tuple(
             PortalOption(

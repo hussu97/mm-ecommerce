@@ -12693,6 +12693,8 @@ export interface components {
              * Format: uuid
              */
             modifier_id: string;
+            /** Requires Option Id */
+            requires_option_id?: string | null;
             /** Unique Options */
             unique_options: boolean;
         };
@@ -21687,6 +21689,8 @@ export interface components {
              * Format: uuid
              */
             modifier_id: string;
+            /** Requires Option Id */
+            requires_option_id?: string | null;
             /**
              * Unique Options
              * @default false
@@ -21700,12 +21704,19 @@ export interface components {
          *     the rest.
          */
         ProductModifierLinkUpdate: {
+            /**
+             * Clear Requires Option
+             * @default false
+             */
+            clear_requires_option: boolean;
             /** Free Options */
             free_options?: number | null;
             /** Maximum Options */
             maximum_options?: number | null;
             /** Minimum Options */
             minimum_options?: number | null;
+            /** Requires Option Id */
+            requires_option_id?: string | null;
             /** Unique Options */
             unique_options?: boolean | null;
         };
@@ -21730,6 +21741,8 @@ export interface components {
              * Format: uuid
              */
             modifier_id: string;
+            /** Requires Option Id */
+            requires_option_id?: string | null;
             /** Unique Options */
             unique_options: boolean;
         };
