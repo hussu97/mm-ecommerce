@@ -215,8 +215,10 @@ async function getFeaturedProducts(zoneId: string | null): Promise<Product[]> {
  * A category slide already disappears with its category; a product slide had no
  * such check, so a launch banner could outlive the product it sells. Each
  * product link in the hero is resolved against the storefront product endpoint
- * — which 404s anything inactive, off the web channel or out of stock, exactly
- * as the PDP itself resolves — and only the ones that resolve come back, as the
+ * — which 404s anything inactive or off the web channel. A product that is
+ * sold out everywhere still resolves (a sold-out PDP is a live page, not a
+ * 404), so `is_available: false` drops it too: a launch banner must not keep
+ * advertising something nobody can order. What is left comes back as the
  * normalised `/category/product` paths `HeroCarousel` filters on. Resolved
  * estate-wide (no branch), matching how the PDP is prerendered, so a slide and
  * its destination page agree.
@@ -241,7 +243,9 @@ async function getLiveHeroProductPaths(hero: HeroContent): Promise<Set<string>> 
           signal: AbortSignal.timeout(8000),
         },
       );
-      if (product) live.add(path);
+      // Sold out everywhere is not live: the PDP still renders (sold-out state),
+      // but a hero slide selling it is a dead end for the shopper.
+      if (product && product.is_available !== false) live.add(path);
     }),
   );
   return live;
