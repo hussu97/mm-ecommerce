@@ -646,10 +646,14 @@ async def link_modifier(
     await db.flush()
     await _enqueue_integrator_sync(db, product.id, "modifier linked")
 
+    # `populate_existing`: the product was loaded above with its links, and a
+    # plain re-select hands back that same identity with the old collection —
+    # so the response described the product before the link changed.
     stmt = (
         select(Product)
         .options(*_product_load_options())
         .where(Product.id == product.id)
+        .execution_options(populate_existing=True)
     )
     result = await db.execute(stmt)
     product = result.scalar_one()
@@ -791,10 +795,14 @@ async def unlink_modifier(
     await db.flush()
     await _enqueue_integrator_sync(db, product.id, "modifier unlinked")
 
+    # `populate_existing`: the product was loaded above with its links, and a
+    # plain re-select hands back that same identity with the old collection —
+    # so the response described the product before the link changed.
     stmt = (
         select(Product)
         .options(*_product_load_options())
         .where(Product.id == product.id)
+        .execution_options(populate_existing=True)
     )
     result = await db.execute(stmt)
     product = result.scalar_one()
