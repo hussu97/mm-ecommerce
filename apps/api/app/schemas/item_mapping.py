@@ -72,6 +72,8 @@ class ItemMappingUpdate(BaseModel):
 class ItemMappingSyncSummary(BaseModel):
     created: int
     refreshed: int
+    #: Approved rows un-approved because their GrubOps item left the menu.
+    retired: int = 0
     unmatched_ours: list[str]
     unmatched_theirs: list[str]
     errors: list[str]

@@ -474,7 +474,9 @@ async def test_grubops_mapping_reads_every_location_not_just_the_first(monkeypat
     monkeypatch.setattr(gm, "sync_locations", AsyncMock(return_value=(0, [])))
     monkeypatch.setattr(gm, "_fetch_catalogue", fetch)
     monkeypatch.setattr(gm, "_our_menu", AsyncMock(return_value=([], {})))
-    answers = [[sharjah, barsha], []]
+    # locations, existing maps, and (a complete read) the approved rows the
+    # vanished-item pass checks.
+    answers = [[sharjah, barsha], [], []]
     db = SimpleNamespace(
         execute=AsyncMock(
             side_effect=lambda _s: SimpleNamespace(
@@ -492,9 +494,11 @@ async def test_grubops_mapping_reads_every_location_not_just_the_first(monkeypat
         return [cappuccino], []
 
     monkeypatch.setattr(gm, "_fetch_catalogue", failing)
+    # A partial read retires nothing, so it never asks for the approved rows.
     answers[:] = [[sharjah, barsha], []]
     summary = await gm.sync_mappings(db)
     assert summary.unmatched_theirs == ["Cappuccino"]
+    assert summary.retired == 0 and answers == []
     assert any("loc-shj" in e for e in summary.errors)
 
 

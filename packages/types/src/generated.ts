@@ -17354,6 +17354,11 @@ export interface components {
             errors: string[];
             /** Refreshed */
             refreshed: number;
+            /**
+             * Retired
+             * @default 0
+             */
+            retired: number;
             /** Unmatched Ours */
             unmatched_ours: string[];
             /** Unmatched Theirs */

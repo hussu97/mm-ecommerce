@@ -107,6 +107,9 @@ class SyncSummary:
 
     created: int = 0
     refreshed: int = 0
+    #: Approved rows taken out of service because their GrubOps item is no
+    #: longer on the menu (see `_retire_vanished`).
+    retired: int = 0
     unmatched_ours: list[str] = field(default_factory=list)
     unmatched_theirs: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
@@ -115,6 +118,7 @@ class SyncSummary:
         return {
             "created": self.created,
             "refreshed": self.refreshed,
+            "retired": self.retired,
             "unmatched_ours": self.unmatched_ours,
             "unmatched_theirs": self.unmatched_theirs,
             "errors": self.errors,
@@ -435,10 +439,12 @@ async def sync_mappings(db: AsyncSession) -> SyncSummary:
     modifiers: list[Candidate] = []
     seen_items: set[tuple[str, str, str, str | None]] = set()
     read_any = False
+    read_failed = False
     for location in locations:
         try:
             loc_recipes, loc_modifiers = await _fetch_catalogue(location)
         except GrubOpsError as exc:
+            read_failed = True
             summary.errors.append(
                 f"Could not read the GrubOps menu at {location.grubops_location_id}: "
                 f"{exc}"
@@ -542,8 +548,68 @@ async def sync_mappings(db: AsyncSession) -> SyncSummary:
         c.name for c in recipes + modifiers if c.item_id not in claimed
     ]
 
+    # Only on a complete read: a location that failed to load would make every
+    # item it alone carries look gone, and retiring live rows on an outage is
+    # far worse than a stale row for one more press of the button.
+    if not read_failed and (recipes or modifiers):
+        summary.retired = await _retire_vanished(
+            db, {c.item_id for c in recipes + modifiers}
+        )
+
     await db.flush()
     return summary
+
+
+def _row_item_id(row: ExternalItemMap) -> str | None:
+    """The id GrubOps lists a mapped row's item under — the same rule as
+    `grubops_service.grubops_item_id`: a recipe by its `external_ref`, a
+    modifier by its `external_sub_ref`. Nested modifiers are not on the menu
+    read (`_fetch_catalogue` asks for recipes and modifiers only), so they are
+    never judged here."""
+    if row.external_type == TYPE_RECIPE:
+        return row.external_ref
+    if row.external_type == TYPE_MODIFIER:
+        return row.external_sub_ref
+    return None
+
+
+async def _retire_vanished(db: AsyncSession, live_item_ids: set[str]) -> int:
+    """Un-approve every approved row whose GrubOps item is no longer on the menu.
+
+    A product retired on the marketplaces (removed from the Foodics Grubtech
+    group) disappears from GrubOps, but its mapping stayed approved — so the
+    reconcile kept pushing it out of stock every tick, GrubOps accepted the write
+    for an item it no longer has (HTTP 200, no error), its availability read
+    never listed it, and the next tick pushed it again: the ten retired Cookie
+    Melt sizes looped every two minutes for weeks (found 2026-12-15).
+
+    Un-approved rather than deleted: the row is the history that maps old
+    aggregator orders, and approving it again is one click if the item returns.
+    """
+    rows = (
+        (
+            await db.execute(
+                select(ExternalItemMap).where(
+                    ExternalItemMap.system == "grubops",
+                    ExternalItemMap.approved.is_(True),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    retired = 0
+    for row in rows:
+        item_id = _row_item_id(row)
+        if item_id is None or item_id in live_item_ids:
+            continue
+        row.approved = False
+        note = "Retired by the GrubOps menu sync: no longer on the GrubOps menu."
+        row.notes = f"{row.notes}\n{note}" if row.notes else note
+        retired += 1
+    if retired:
+        logger.info("GrubOps mapping sync retired %d vanished item(s)", retired)
+    return retired
 
 
 def _upsert(

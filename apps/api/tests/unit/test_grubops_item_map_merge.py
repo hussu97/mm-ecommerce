@@ -164,3 +164,48 @@ def test_approved_grubops_rows_have_a_database_brand_scope_guard():
 
     assert "scope IS NOT NULL" in str(constraint.sqltext)
     assert "btrim(scope) <> ''" in str(constraint.sqltext)
+
+
+# ─── Rows whose GrubOps item left the menu are retired (2026-12-15) ───────────
+
+
+async def test_vanished_items_are_unapproved_and_live_ones_kept():
+    """The ten retired Cookie Melt sizes stayed approved after GrubOps dropped
+    them, so the reconcile pushed them out of stock every tick for ever."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.services.grubops import grubops_mapping
+
+    def row(kind, ref, sub=None, notes=None):
+        return SimpleNamespace(
+            external_type=kind,
+            external_ref=ref,
+            external_sub_ref=sub,
+            approved=True,
+            notes=notes,
+        )
+
+    gone_recipe = row("RECIPE", "r-gone")
+    live_recipe = row("RECIPE", "r-live")
+    gone_option = row("MODIFIER", "r-live", "m-gone", notes="hand-fixed")
+    live_option = row("MODIFIER", "r-live", "m-live")
+    nested = row("NESTED_MODIFIER", "r-live", "m-live")  # never judged here
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = [
+        gone_recipe,
+        live_recipe,
+        gone_option,
+        live_option,
+        nested,
+    ]
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=result)
+
+    retired = await grubops_mapping._retire_vanished(db, {"r-live", "m-live"})
+
+    assert retired == 2
+    assert (gone_recipe.approved, gone_option.approved) == (False, False)
+    assert live_recipe.approved and live_option.approved and nested.approved
+    assert gone_option.notes.startswith("hand-fixed\n")
+    assert "no longer on the GrubOps menu" in gone_recipe.notes

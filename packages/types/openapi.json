@@ -20070,6 +20070,11 @@
             "title": "Refreshed",
             "type": "integer"
           },
+          "retired": {
+            "default": 0,
+            "title": "Retired",
+            "type": "integer"
+          },
           "unmatched_ours": {
             "items": {
               "type": "string"
