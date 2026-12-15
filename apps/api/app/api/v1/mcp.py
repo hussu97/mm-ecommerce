@@ -22,12 +22,13 @@ of the OpenAPI document: they are not part of the console's contract.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
 import uuid
 from typing import Annotated
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlsplit
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from fastapi.responses import JSONResponse
@@ -355,17 +356,64 @@ async def register_client(
     )
 
 
+def client_id_from_basic(authorization: str | None) -> str | None:
+    """The client id from an HTTP Basic `Authorization` header (RFC 6749 §2.3.1).
+
+    Some clients authenticate to the token endpoint this way even when they were
+    registered public (`token_endpoint_auth_method: none`), sending the id with
+    an empty secret. Reading it only from the body answered them "Unknown
+    client" before the code was even looked at — how Muse's exchange failed on
+    2026-12-15 after the user had approved it. The id alone proves nothing, so
+    accepting it here grants nothing: PKCE still binds the code to the client.
+    """
+    if not authorization:
+        return None
+    scheme, _, encoded = authorization.partition(" ")
+    if scheme.lower() != "basic" or not encoded.strip():
+        return None
+    try:
+        decoded = base64.b64decode(encoded.strip(), validate=True).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return None
+    client_id = unquote_plus(decoded.partition(":")[0])
+    return client_id or None
+
+
+def token_params_from_json(raw: bytes) -> dict[str, str]:
+    """Token parameters sent as a JSON object rather than a form.
+
+    RFC 6749 asks for `application/x-www-form-urlencoded`, but clients in the
+    wild post JSON; read as a form, every field came back empty and the request
+    failed as "Unknown client" with no hint why. Only string values count.
+    """
+    try:
+        body = json.loads(raw or b"{}")
+    except ValueError:
+        return {}
+    if not isinstance(body, dict):
+        return {}
+    return {k: v for k, v in body.items() if isinstance(k, str) and isinstance(v, str)}
+
+
 @oauth_router.post("/token")
 @limiter.limit("60/minute")
 async def token(request: Request, db: AsyncSession = Depends(get_db)) -> JSONResponse:
     """The token endpoint. Errors are *returned*, not raised: a replayed code or
     refresh token revokes the connection it produced, and that revocation has
     to commit with the request (`get_db` rolls back on a raise)."""
-    form = await request.form()
+    content_type = request.headers.get("content-type", "")
+    if content_type.split(";")[0].strip().lower() == "application/json":
+        params: dict[str, str] = token_params_from_json(await request.body())
+    else:
+        form = await request.form()
+        params = {k: v for k, v in form.items() if isinstance(v, str)}
+    basic_client_id = client_id_from_basic(request.headers.get("authorization"))
+    if not params.get("client_id") and basic_client_id:
+        params["client_id"] = basic_client_id
 
     def field(name: str) -> str | None:
-        value = form.get(name)
-        return value if isinstance(value, str) and value else None
+        value = params.get(name)
+        return value if value else None
 
     grant_type = field("grant_type")
     try:
@@ -389,6 +437,16 @@ async def token(request: Request, db: AsyncSession = Depends(get_db)) -> JSONRes
                 "grant_type must be authorization_code or refresh_token",
             )
     except OAuthError as exc:
+        # Shape only, never values: enough to tell a client's encoding problem
+        # from a bad code next time a connection fails at this step.
+        logger.warning(
+            "mcp token %s refused: %s (content-type=%s, basic_auth=%s, fields=%s)",
+            grant_type or "-",
+            exc.error,
+            content_type.split(";")[0] or "-",
+            basic_client_id is not None,
+            sorted(params),
+        )
         return _oauth_error(exc)
     return JSONResponse(pair.as_body(), headers={"Cache-Control": "no-store"})
 
