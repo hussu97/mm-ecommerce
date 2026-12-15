@@ -188,6 +188,9 @@ def unsellable_at_branch_subquery(branch_id: uuid.UUID):
         .where(
             ProductModifier.product_id == Product.id,
             ProductModifier.minimum_options >= 1,
+            # A conditional group is required only once unlocked, so it can
+            # make one choice unsellable, never the whole product.
+            ProductModifier.requires_option_id.is_(None),
             Modifier.is_active.is_(True),
             ~select(ModifierOption.id)
             .where(
@@ -448,6 +451,8 @@ class BranchAvailability:
         for link in product.product_modifiers or []:
             if link.minimum_options < 1:
                 continue  # nobody has to choose from it
+            if getattr(link, "requires_option_id", None) is not None:
+                continue  # required only once unlocked — never blocks the product
             modifier = link.modifier
             if modifier is None or not modifier.is_active:
                 continue

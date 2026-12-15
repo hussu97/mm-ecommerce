@@ -614,6 +614,24 @@ async def link_modifier(
     if existing.scalar_one_or_none():
         raise ConflictError("Modifier already linked to this product")
 
+    if data.requires_option_id is not None:
+        await _check_requires_option(
+            db,
+            product_id=product.id,
+            modifier_id=data.modifier_id,
+            option_id=data.requires_option_id,
+        )
+
+    # A new group goes after the ones already there. Every link used to get 0,
+    # so the order two groups rendered in was the planner's — and an add-on
+    # could come up above the size it belongs to.
+    last_order = (
+        await db.execute(
+            select(func.max(ProductModifier.display_order)).where(
+                ProductModifier.product_id == product.id
+            )
+        )
+    ).scalar()
     pm = ProductModifier(
         product_id=product.id,
         modifier_id=data.modifier_id,
@@ -621,18 +639,59 @@ async def link_modifier(
         maximum_options=data.maximum_options,
         free_options=data.free_options,
         unique_options=data.unique_options,
+        requires_option_id=data.requires_option_id,
+        display_order=0 if last_order is None else last_order + 1,
     )
     db.add(pm)
     await db.flush()
+    await _enqueue_integrator_sync(db, product.id, "modifier linked")
 
+    # `populate_existing`: the product was loaded above with its links, and a
+    # plain re-select hands back that same identity with the old collection —
+    # so the response described the product before the link changed.
     stmt = (
         select(Product)
         .options(*_product_load_options())
         .where(Product.id == product.id)
+        .execution_options(populate_existing=True)
     )
     result = await db.execute(stmt)
     product = result.scalar_one()
     return ProductResponse.model_validate(product)
+
+
+async def _check_requires_option(
+    db: AsyncSession,
+    *,
+    product_id: uuid.UUID,
+    modifier_id: uuid.UUID,
+    option_id: uuid.UUID,
+) -> None:
+    """A group may depend only on an option of **another** group already on the
+    same product. Anything else is a group no customer can ever reach: an option
+    of its own group (picking it needs the group shown first), or of a group the
+    product does not carry."""
+    owner = (
+        await db.execute(
+            select(ModifierOption.modifier_id).where(ModifierOption.id == option_id)
+        )
+    ).scalar_one_or_none()
+    if owner is None:
+        raise NotFoundError(f"Modifier option '{option_id}' not found")
+    if owner == modifier_id:
+        raise BadRequestError("A group cannot depend on one of its own options")
+    on_product = (
+        await db.execute(
+            select(ProductModifier.id).where(
+                ProductModifier.product_id == product_id,
+                ProductModifier.modifier_id == owner,
+            )
+        )
+    ).first()
+    if on_product is None:
+        raise BadRequestError(
+            "That option belongs to a group this product does not have"
+        )
 
 
 async def update_modifier_link(
@@ -660,7 +719,20 @@ async def update_modifier_link(
     if pm is None:
         raise NotFoundError("Modifier is not linked to this product")
 
-    for key, val in data.model_dump(exclude_unset=True, exclude_none=True).items():
+    changes = data.model_dump(
+        exclude_unset=True, exclude_none=True, exclude={"clear_requires_option"}
+    )
+    if data.clear_requires_option:
+        changes.pop("requires_option_id", None)
+        pm.requires_option_id = None
+    elif changes.get("requires_option_id") is not None:
+        await _check_requires_option(
+            db,
+            product_id=product_id,
+            modifier_id=modifier_id,
+            option_id=changes["requires_option_id"],
+        )
+    for key, val in changes.items():
         setattr(pm, key, val)
     # A group whose minimum exceeds its maximum can never be satisfied, so the
     # product would be unsellable everywhere that enforces the rules.
@@ -670,6 +742,7 @@ async def update_modifier_link(
             f"({pm.minimum_options} > {pm.maximum_options})"
         )
     await db.flush()
+    await _enqueue_integrator_sync(db, product_id, "modifier link updated")
 
     stmt = (
         select(Product)
@@ -698,13 +771,38 @@ async def unlink_modifier(
     if not pm:
         raise NotFoundError("Modifier is not linked to this product")
 
+    # A group another group depends on cannot go while the dependant stays:
+    # the cascade would delete the dependant's link with no one having asked.
+    dependants = (
+        await db.execute(
+            select(ProductModifier.id)
+            .join(
+                ModifierOption, ModifierOption.id == ProductModifier.requires_option_id
+            )
+            .where(
+                ProductModifier.product_id == product.id,
+                ModifierOption.modifier_id == pm.modifier_id,
+            )
+        )
+    ).first()
+    if dependants is not None:
+        raise ConflictError(
+            "Another group on this product is offered only with one of this "
+            "group's options — unlink or change that group first"
+        )
+
     await db.delete(pm)
     await db.flush()
+    await _enqueue_integrator_sync(db, product.id, "modifier unlinked")
 
+    # `populate_existing`: the product was loaded above with its links, and a
+    # plain re-select hands back that same identity with the old collection —
+    # so the response described the product before the link changed.
     stmt = (
         select(Product)
         .options(*_product_load_options())
         .where(Product.id == product.id)
+        .execution_options(populate_existing=True)
     )
     result = await db.execute(stmt)
     product = result.scalar_one()

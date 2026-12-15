@@ -88,6 +88,7 @@ export const KNOWS_ABOUT = [
   'Dessert gift boxes',
   'Corporate gifting',
   'Eid and Ramadan sweets',
+  'Christmas gift boxes',
   'Halal baking',
 ];
 

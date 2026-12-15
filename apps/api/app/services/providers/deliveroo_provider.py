@@ -2206,7 +2206,10 @@ def _upsert_size_modifiers(
         )
         created = mod is None
         if created:
-            single = int(g.get("max") or 1) == 1
+            # "size-modification" is Deliveroo's pick-one-size group. An
+            # optional add-on (min 0 — the Christmas sleeve) is not a size, so
+            # it is an "add-on" even though only one can be picked.
+            single = int(g.get("max") or 1) == 1 and int(g.get("min") or 0) >= 1
             mod = {
                 "id": _new_b36_id(),
                 "name": {"en": g["name"], "ar": g.get("name_ar") or g["name"]},

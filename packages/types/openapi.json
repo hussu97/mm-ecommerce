@@ -6054,6 +6054,18 @@
             "title": "Modifier Id",
             "type": "string"
           },
+          "requires_option_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requires Option Id"
+          },
           "unique_options": {
             "title": "Unique Options",
             "type": "boolean"
@@ -32725,6 +32737,18 @@
             "title": "Modifier Id",
             "type": "string"
           },
+          "requires_option_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requires Option Id"
+          },
           "unique_options": {
             "default": false,
             "title": "Unique Options",
@@ -32740,6 +32764,11 @@
       "ProductModifierLinkUpdate": {
         "description": "The rules on an existing product\u2194modifier link \u2014 omitted fields keep\ntheir value, so the product page can change one number without resending\nthe rest.",
         "properties": {
+          "clear_requires_option": {
+            "default": false,
+            "title": "Clear Requires Option",
+            "type": "boolean"
+          },
           "free_options": {
             "anyOf": [
               {
@@ -32775,6 +32804,18 @@
               }
             ],
             "title": "Minimum Options"
+          },
+          "requires_option_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requires Option Id"
           },
           "unique_options": {
             "anyOf": [
@@ -32821,6 +32862,18 @@
             "format": "uuid",
             "title": "Modifier Id",
             "type": "string"
+          },
+          "requires_option_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requires Option Id"
           },
           "unique_options": {
             "title": "Unique Options",

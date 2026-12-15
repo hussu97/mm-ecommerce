@@ -83,7 +83,7 @@ ${categoryLines}
 ## Quick answers
 - **Do they deliver to Dubai?** Yes — Dubai, Sharjah, Ajman, Abu Dhabi, Al Ain, Fujairah, Ras Al Khaimah and Umm Al Quwain.
 - **Is there cash on delivery?** No. Card online for delivery; cash is only for pickup.
-- **Do they do birthday cakes?** Yes, and custom boxes for birthdays, Eid, weddings and corporate gifting. Ask at least 5–7 days ahead.
+- **Do they do birthday cakes?** Yes, and custom boxes for birthdays, Eid, Christmas, weddings and corporate gifting. Ask at least 5–7 days ahead.
 - **Is there anything eggless?** Yes, there is an eggless range.
 - **Is it halal?** Yes, all of it.
 - **What is a cookie melt?** A thick cookie served warm and deliberately underbaked in the middle, so the centre stays molten.

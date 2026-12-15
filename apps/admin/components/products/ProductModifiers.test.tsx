@@ -138,6 +138,9 @@ describe('ProductModifiers', () => {
       maximum_options: 6,
       free_options: 0,
       unique_options: false,
+      // The condition is untouched: null keeps it, nothing is cleared.
+      requires_option_id: null,
+      clear_requires_option: false,
     });
     expect(apiMocks.updateOption).toHaveBeenCalledWith('mod-1', 'opt-2', { is_active: true });
     await waitFor(() => expect(apiMocks.success).toHaveBeenCalledWith('Flavours: 2 changes saved.'));

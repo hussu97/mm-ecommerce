@@ -149,6 +149,9 @@ class BundleProductModifier(BaseModel):
     free_options: int
     unique_options: bool
     display_order: int
+    #: Offer this group only while this option (another group's) is picked —
+    #: `modifier_rules.requires_option`. Null = always offered.
+    requires_option_id: UUID | None = None
 
 
 class BundleProduct(BaseModel):

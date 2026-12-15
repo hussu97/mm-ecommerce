@@ -36,6 +36,33 @@ export function isSoldOut(option: { is_available?: boolean }): boolean {
   return option.is_available === false;
 }
 
+/**
+ * Whether a conditional group is on offer: it is shown only while the option
+ * that unlocks it is picked (the Christmas sleeve, only with "9 Pieces"). The
+ * server refuses a pick from a locked group, so this must agree with
+ * `modifier_rules.resolve_links`.
+ */
+export function isUnlocked(pm: ProductModifier, sel: SelectedOption[]): boolean {
+  return !pm.requires_option_id || sel.some(s => s.option_id === pm.requires_option_id);
+}
+
+/**
+ * Drop picks from groups that are no longer unlocked — choosing "3 Pieces"
+ * after a sleeve takes the sleeve off rather than leaving a hidden pick the
+ * basket would refuse. Repeated until stable so a chain of conditions unwinds.
+ */
+export function pruneLocked(groups: ProductModifier[], sel: SelectedOption[]): SelectedOption[] {
+  let current = sel;
+  for (;;) {
+    const locked = new Set(
+      groups.filter(pm => !isUnlocked(pm, current)).map(pm => pm.modifier_id),
+    );
+    const next = current.filter(s => !locked.has(s.modifier_id));
+    if (next.length === current.length) return current;
+    current = next;
+  }
+}
+
 function ModifierGroup({
   pm,
   selected,
@@ -58,8 +85,11 @@ function ModifierGroup({
   const activeOptions = pm.modifier.options.filter(o => o.is_active);
   const selectedForThis = selected.filter(s => s.modifier_id === pm.modifier_id);
   const isSingle = pm.maximum_options === 1;
-
-  const effectiveUnique = pm.unique_options || (pm.minimum_options === 1 && pm.maximum_options === 1);
+  // Agrees with the server's `effective_unique`: a pick-one group cannot repeat.
+  const effectiveUnique = pm.unique_options || pm.maximum_options <= 1;
+  // An optional pick-one (a paid add-on) is a checkbox, not a radio: a ticked
+  // radio cannot be unticked, so the customer could never take the add-on off.
+  const inputType = isSingle && pm.minimum_options > 0 ? 'radio' : 'checkbox';
 
   const modifierName = localizedField(pm.modifier, 'name', pm.modifier.name, locale);
 
@@ -70,6 +100,8 @@ function ModifierGroup({
     } else {
       pickLabel = t('product.pick_range', { min: pm.minimum_options, max: pm.maximum_options });
     }
+  } else if (pm.maximum_options === 1) {
+    pickLabel = t('product.optional');
   } else {
     pickLabel = t('product.up_to', { n: pm.maximum_options });
   }
@@ -78,9 +110,11 @@ function ModifierGroup({
   const short = pm.minimum_options - total;
 
   // When the product has no base price the option price IS the price, so a
-  // "+" turns "From 40.00 AED" into something that reads like 80.
+  // "+" turns "From 40.00 AED" into something that reads like 80. That is true
+  // only of the groups that make up the price: an optional add-on (a +10
+  // sleeve on a 9-piece box) is always a surcharge.
   const priceLabel = (price: number) =>
-    `${absolutePrices ? '' : '+'}${formatPrice(price, locale)}`;
+    `${absolutePrices && pm.minimum_options > 0 ? '' : '+'}${formatPrice(price, locale)}`;
 
   return (
     <div className="space-y-2">
@@ -164,8 +198,8 @@ function ModifierGroup({
             >
               <div className="flex items-center gap-2.5">
                 <input
-                  type={isSingle ? 'radio' : 'checkbox'}
-                  name={isSingle ? `mod-${pm.modifier_id}` : undefined}
+                  type={inputType}
+                  name={inputType === 'radio' ? `mod-${pm.modifier_id}` : undefined}
                   checked={isSelected}
                   disabled={soldOut}
                   onChange={e => onSelect(pm.modifier_id, opt.id, e.target.checked)}
@@ -204,7 +238,7 @@ export function ModifierSelector({ product, onChange }: Props) {
   // Open with the cheapest option already chosen for any group that only ever
   // allows one answer. The customer can still change it, but they are no longer
   // made to click twice — and never meets a disabled Add to Cart button.
-  const [selected, setSelected] = useState<SelectedOption[]>(() =>
+  const [selected, setSelectedRaw] = useState<SelectedOption[]>(() =>
     productModifiers.flatMap((pm) => {
       if (!isForcedSingleChoice(pm)) return [];
       const active = pm.modifier.options
@@ -213,6 +247,13 @@ export function ModifierSelector({ product, onChange }: Props) {
       const cheapest = active[0];
       return cheapest ? [{ modifier_id: pm.modifier_id, option_id: cheapest.id }] : [];
     }),
+  );
+  // Every change goes through `pruneLocked`, so a pick never outlives the
+  // option that unlocked its group.
+  const setSelected = useCallback(
+    (update: (prev: SelectedOption[]) => SelectedOption[]) =>
+      setSelectedRaw(prev => pruneLocked(productModifiers, update(prev))),
+    [productModifiers],
   );
 
   // Compute validity and total price.
@@ -225,6 +266,9 @@ export function ModifierSelector({ product, onChange }: Props) {
     let optionsPrice = 0;
 
     for (const pm of productModifiers) {
+      // A locked group asks nothing and costs nothing (`pruneLocked` has
+      // already dropped any pick from it).
+      if (!isUnlocked(pm, sel)) continue;
       const chosen = sel.filter(s => s.modifier_id === pm.modifier_id);
       if (chosen.length < pm.minimum_options || chosen.length > pm.maximum_options) {
         valid = false;
@@ -348,7 +392,7 @@ export function ModifierSelector({ product, onChange }: Props) {
 
   return (
     <div className="space-y-5">
-      {productModifiers.map(pm => (
+      {productModifiers.filter(pm => isUnlocked(pm, selected)).map(pm => (
         <ModifierGroup
           key={pm.id}
           pm={pm}

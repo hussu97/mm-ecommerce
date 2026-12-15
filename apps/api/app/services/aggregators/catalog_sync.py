@@ -64,7 +64,7 @@ from app.models.menu import MenuGroup
 from app.models.modifier import Modifier, ProductModifier
 from app.models.product import Product
 from app.services import branch_hours_service
-from app.services.aggregators import catalog_mapping, menu_readers
+from app.services.aggregators import catalog_mapping, menu_readers, portal_options
 from app.services.aggregators.catalog_diff import (
     ACTION_DELETE,
     K_ITEM_EXTRA,
@@ -151,7 +151,10 @@ def _ar(row: Any, field: str) -> str | None:
 
 def _product_to_item(product: Product) -> NormalizedItem:
     groups: list[NormalizedModifierGroup] = []
-    for pm in sorted(product.product_modifiers, key=lambda p: p.display_order):
+    for pm in sorted(
+        portal_options.marketplace_links(product.product_modifiers),
+        key=lambda p: p.display_order,
+    ):
         mod = pm.modifier
         groups.append(
             NormalizedModifierGroup(
@@ -1183,7 +1186,7 @@ async def _foodics_marketplace_parity(
         done: dict[str, Any] = {}
         missing = [
             o
-            for pm in product.product_modifiers
+            for pm in portal_options.marketplace_links(product.product_modifiers)
             for o in pm.modifier.options
             if o.is_active and _match(index, pm, o) is None
         ]
@@ -1193,7 +1196,7 @@ async def _foodics_marketplace_parity(
             # the price below has something to land on.
             done["copied"] = await _foodics_copy_modifiers(db, product, foodics_id)
             index = await _live_options()
-        for pm in product.product_modifiers:
+        for pm in portal_options.marketplace_links(product.product_modifiers):
             for option in pm.modifier.options:
                 if not option.is_active:
                     continue
@@ -1304,7 +1307,10 @@ async def _foodics_copy_modifiers(
                     if o.is_active
                 ],
             }
-            for pm in sorted(product.product_modifiers, key=lambda x: x.display_order)
+            for pm in sorted(
+                portal_options.marketplace_links(product.product_modifiers),
+                key=lambda x: x.display_order,
+            )
         ],
     )
 

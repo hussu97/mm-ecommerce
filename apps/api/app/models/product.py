@@ -197,7 +197,12 @@ class Product(Base, UUIDMixin, TimestampMixin):
     # Relationships
     category: Mapped[Category] = relationship("Category", back_populates="products")
     product_modifiers: Mapped[list[ProductModifier]] = relationship(
-        "ProductModifier", back_populates="product", cascade="all, delete-orphan"
+        "ProductModifier",
+        back_populates="product",
+        cascade="all, delete-orphan",
+        # Every client renders groups in this order — the quantity group before
+        # an add-on — so it must not be whatever order the planner returns.
+        order_by="ProductModifier.display_order",
     )
 
     def __repr__(self) -> str:

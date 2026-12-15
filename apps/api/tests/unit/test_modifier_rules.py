@@ -298,3 +298,89 @@ async def test_a_quantity_below_one_is_refused():
             product=_product(),
             selections=[modifier_rules.Selection(option_id=option.id, quantity=0)],
         )
+
+
+# ─── A group unlocked by another group's option (migration 337) ───────────────
+
+
+def _sized_with_sleeve(*, sleeve_minimum=0):
+    three, nine = _option("3 Pieces", "45"), _option("9 Pieces", "135", order=2)
+    size = _link([three, nine], minimum=1, maximum=1, name="Your Choice of Quantity")
+    sleeve = _option("Christmas Box Sleeve", "10")
+    sleeve_link = _link([sleeve], minimum=sleeve_minimum, maximum=1, name="Sleeve")
+    sleeve_link.requires_option_id = nine.id
+    return size, sleeve_link, three, nine, sleeve
+
+
+async def test_the_sleeve_is_charged_with_nine_pieces():
+    size, sleeve_link, _three, nine, sleeve = _sized_with_sleeve()
+    resolved, violations = modifier_rules.resolve_links(
+        [size, sleeve_link],
+        [
+            modifier_rules.Selection(option_id=nine.id),
+            modifier_rules.Selection(option_id=sleeve.id),
+        ],
+        product_name="Lotus Cookies",
+    )
+    assert violations == []
+    assert [r.option_name for r in resolved] == ["9 Pieces", "Christmas Box Sleeve"]
+    assert sum(r.charged_total for r in resolved) == Decimal("145")
+
+
+async def test_the_sleeve_is_refused_on_three_pieces():
+    """The sleeve fits only the nine-piece box."""
+    size, sleeve_link, three, _nine, sleeve = _sized_with_sleeve()
+    with pytest.raises(BadRequestError, match="only available with 9 Pieces"):
+        modifier_rules.resolve_links(
+            [size, sleeve_link],
+            [
+                modifier_rules.Selection(option_id=three.id),
+                modifier_rules.Selection(option_id=sleeve.id),
+            ],
+            product_name="Lotus Cookies",
+        )
+
+
+async def test_a_locked_group_does_not_enforce_its_minimum():
+    """Even a required conditional group asks nothing until it is unlocked."""
+    size, sleeve_link, three, nine, sleeve = _sized_with_sleeve(sleeve_minimum=1)
+    resolved, violations = modifier_rules.resolve_links(
+        [size, sleeve_link],
+        [modifier_rules.Selection(option_id=three.id)],
+        product_name="Lotus Cookies",
+    )
+    assert violations == [] and [r.option_name for r in resolved] == ["3 Pieces"]
+    # …and once unlocked it does.
+    with pytest.raises(BadRequestError):
+        modifier_rules.resolve_links(
+            [size, sleeve_link],
+            [modifier_rules.Selection(option_id=nine.id)],
+            product_name="Lotus Cookies",
+        )
+
+
+async def test_a_register_sale_of_a_locked_pick_is_booked_and_flagged():
+    """`strict=False` (a counter sale already rung up) records, never refuses."""
+    size, sleeve_link, three, _nine, sleeve = _sized_with_sleeve()
+    resolved, violations = modifier_rules.resolve_links(
+        [size, sleeve_link],
+        [
+            modifier_rules.Selection(option_id=three.id),
+            modifier_rules.Selection(option_id=sleeve.id),
+        ],
+        product_name="Lotus Cookies",
+        strict=False,
+    )
+    assert violations == ["Sleeve is only available with 9 Pieces"]
+    assert [r.option_name for r in resolved] == ["3 Pieces"]
+
+
+async def test_an_optional_add_on_may_be_left_out():
+    size, sleeve_link, _three, nine, _sleeve = _sized_with_sleeve()
+    sleeve_link.requires_option_id = None
+    resolved, violations = modifier_rules.resolve_links(
+        [size, sleeve_link],
+        [modifier_rules.Selection(option_id=nine.id)],
+        product_name="Mix Cookies Box of 9",
+    )
+    assert violations == [] and len(resolved) == 1

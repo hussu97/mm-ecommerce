@@ -149,3 +149,53 @@ def test_deliveroo_unlink_items_only_touches_targets():
     assert _unlink_items(menu, {"old1", "old2"}) == ["old1", "old2"]
     assert menu["categories"][0]["item_ids"] == ["new1"]
     assert menu["categories"][1]["item_ids"] == ["x"]
+
+
+def test_a_conditional_group_never_reaches_a_marketplace():
+    """ "Sleeve — only with 9 Pieces" cannot be said on a portal, so it stays
+    off every portal rather than being sold on every size (migration 337)."""
+    size = _size_pm([_opt("9 Pieces", "135", 0)])
+    sleeve = NS(
+        modifier=NS(
+            reference="mod_xmas_sleeve",
+            name="Christmas Box Sleeve",
+            translations={},
+            options=[_opt("Christmas Box Sleeve", "10", 0)],
+        ),
+        minimum_options=0,
+        maximum_options=1,
+        display_order=1,
+        requires_option_id=size.modifier.options[0].id,
+    )
+    assert [g.name for g in portal_options.build_groups([size, sleeve])] == [
+        "Your Choice of Size"
+    ]
+    sleeve.requires_option_id = None  # on a mix box it is unconditional
+    groups = portal_options.build_groups([size, sleeve])
+    assert [(g.name, g.min_select, g.max_select) for g in groups] == [
+        ("Your Choice of Size", 1, 1),
+        ("Christmas Box Sleeve", 0, 1),
+    ]
+
+
+def test_deliveroo_optional_single_pick_is_an_add_on_not_a_size():
+    item = {"id": "it1", "type": "ITEM", "modifier_ids": []}
+    menu = {"items": [item], "modifiers": []}
+    group = {
+        "name": "Christmas Box Sleeve",
+        "name_ar": "غلاف علبة الكريسماس",
+        "min": 0,
+        "max": 1,
+        "options": [
+            {
+                "name": "Christmas Box Sleeve",
+                "name_ar": "غلاف",
+                "price": "10",
+                "sold_out": False,
+            }
+        ],
+    }
+    _upsert_size_modifiers(menu, item, [group])
+    mod = menu["modifiers"][0]
+    assert mod["type"] == "add-on"
+    assert (mod["min_selection"], mod["max_selection"]) == (0, 1)
