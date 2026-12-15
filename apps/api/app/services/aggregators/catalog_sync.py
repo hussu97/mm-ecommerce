@@ -1739,6 +1739,7 @@ async def enrich_existing_item(
             image_cdn_url=image_cdn_url,
             image_s3key=image_s3key,
             category_name=cat_name,
+            category_name_ar=_ar(l1_group, "name") if l1_group is not None else None,
             publish=False,
             modifier_groups=portal_options.groups_to_json(
                 await portal_options.portal_groups(

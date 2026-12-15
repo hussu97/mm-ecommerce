@@ -178,7 +178,7 @@ def test_a_conditional_group_never_reaches_a_marketplace():
     ]
 
 
-def test_deliveroo_optional_single_pick_is_an_add_on_not_a_size():
+def test_deliveroo_optional_single_pick_is_a_variation_not_a_size():
     item = {"id": "it1", "type": "ITEM", "modifier_ids": []}
     menu = {"items": [item], "modifiers": []}
     group = {
@@ -197,5 +197,5 @@ def test_deliveroo_optional_single_pick_is_an_add_on_not_a_size():
     }
     _upsert_size_modifiers(menu, item, [group])
     mod = menu["modifiers"][0]
-    assert mod["type"] == "add-on"
+    assert mod["type"] == "product-variation"  # "add-on" is not a Deliveroo type
     assert (mod["min_selection"], mod["max_selection"]) == (0, 1)

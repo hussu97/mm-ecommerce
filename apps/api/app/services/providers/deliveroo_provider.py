@@ -754,6 +754,7 @@ class DeliverooClient(BaseAggregatorClient):
         image_cdn_url: str | None = None,
         image_s3key: str | None = None,
         category_name: str | None = None,
+        category_name_ar: str | None = None,
         publish: bool = False,
         modifier_groups: list[dict[str, Any]] | None = None,
         new_item_price_minor: bool = False,
@@ -908,7 +909,24 @@ class DeliverooClient(BaseAggregatorClient):
                 ),
                 None,
             )
-            if cat is None:
+            if cat is None and cats and isinstance(cats[0].get("item_ids"), list):
+                # A new marketplace category (Christmas): add it to the draft in
+                # the shape its categories already have, holding this item, the
+                # way the console's "Add category" does. Staged like the item.
+                cats.append(
+                    {
+                        "id": _new_b36_id(),
+                        "name": {
+                            "en": category_name,
+                            "ar": category_name_ar or category_name,
+                        },
+                        "description": {"en": "", "ar": ""},
+                        "item_ids": [target["id"]],
+                    }
+                )
+                menu["categories"] = cats
+                category_status = f"created category {category_name!r}"
+            elif cat is None:
                 category_status = f"warning: no category matching {category_name!r}"
             elif isinstance(cat.get("item_ids"), list):
                 cat["item_ids"].append(target["id"])
@@ -2206,9 +2224,13 @@ def _upsert_size_modifiers(
         )
         created = mod is None
         if created:
-            # "size-modification" is Deliveroo's pick-one-size group. An
-            # optional add-on (min 0 — the Christmas sleeve) is not a size, so
-            # it is an "add-on" even though only one can be picked.
+            # Deliveroo's draft knows two group types (read live from the DSO
+            # draft 2026-12-15): "size-modification", a required pick-one size,
+            # and "product-variation", everything else — the mix-box flavour
+            # groups the console built are product-variation. "add-on" is not a
+            # type: a draft carrying one is refused whole ("invalid modifier
+            # type"), which is how the Christmas sleeve first failed. An optional
+            # pick-one group is not a size, so it is a product-variation.
             single = int(g.get("max") or 1) == 1 and int(g.get("min") or 0) >= 1
             mod = {
                 "id": _new_b36_id(),
@@ -2218,7 +2240,7 @@ def _upsert_size_modifiers(
                 "max_selection": int(g.get("max") or 1),
                 "repeatable": False,
                 "item_ids": [],
-                "type": "size-modification" if single else "add-on",
+                "type": "size-modification" if single else "product-variation",
             }
             mods.append(mod)
             by_id[mod["id"]] = mod

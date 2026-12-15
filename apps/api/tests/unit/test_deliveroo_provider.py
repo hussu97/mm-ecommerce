@@ -1119,3 +1119,46 @@ async def test_selfserve_upsert_publishes_when_asked():
 
     assert result["published"] is True
     assert published["id"] == "draft-1"
+
+
+@pytest.mark.asyncio
+async def test_selfserve_upsert_creates_a_missing_category_holding_the_item():
+    """A product in a marketplace category the draft does not have yet (the
+    Christmas box, 2026-12-15) gets the category, in the draft's own shape —
+    it used to land in no category with only a warning."""
+    client = DeliverooClient()
+    draft = _draft_with(
+        [
+            {
+                "id": "itm-1",
+                "plu": "FG0153",
+                "name": {"en": "Christmas Dessert Box"},
+                "price_info": {"price": 11000},
+            }
+        ],
+        categories=[
+            {"id": "c1", "name": {"en": "Mix Boxes"}, "description": {}, "item_ids": []}
+        ],
+    )
+    captured = {}
+
+    async def fake_patch(self, sess, draft_id, body):
+        captured["body"] = body
+        return {}
+
+    with patch.object(DeliverooClient, "selfserve_patch_draft", fake_patch):
+        result = await client.selfserve_upsert_item(
+            _org_session(),
+            draft=draft,
+            name_en="Christmas Dessert Box",
+            price=Decimal("110.00"),
+            plu="FG0153",
+            category_name="Christmas",
+            category_name_ar="عيد الميلاد",
+        )
+
+    assert result["category"] == "created category 'Christmas'"
+    cats = captured["body"]["menu"]["categories"]
+    new = next(c for c in cats if c["name"]["en"] == "Christmas")
+    assert new["name"]["ar"] == "عيد الميلاد" and new["item_ids"] == ["itm-1"]
+    assert cats[0]["item_ids"] == []  # Mix Boxes untouched
