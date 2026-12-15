@@ -209,12 +209,14 @@ class BaseAggregatorClient(ABC):
         params: dict[str, Any] | None = None,
         json_body: Any | None = None,
         data: Any | None = None,
+        timeout: float | None = None,
     ) -> Any:
         """Make one authenticated call and return parsed JSON.
 
         Raises `AggregatorAuthError` when the session is dead and
         `AggregatorUnavailableError` when the fault is transient — the two
-        signals the ingest routes on.
+        signals the ingest routes on. `timeout` overrides the per-call default
+        (`AGGREGATOR_TIMEOUT_SECONDS`) for the one call a provider knows is heavy.
         """
         response = await self.request_raw(
             session,
@@ -224,6 +226,7 @@ class BaseAggregatorClient(ABC):
             params=params,
             json_body=json_body,
             data=data,
+            timeout=timeout,
         )
         if self._is_auth_failure(response):
             raise AggregatorAuthError(

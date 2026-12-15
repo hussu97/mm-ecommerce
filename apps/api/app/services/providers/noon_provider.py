@@ -138,11 +138,25 @@ _DEFAULT_LOCALE = "en-ae"
 
 _OMS = "https://restaurant-orders.noon.partners"
 _OMS_HISTORY_URL = f"{_OMS}/_oms/order/panel/history"
-#: Orders per OMS page. 100 matches the console's own page size.
+#: Orders per OMS page. 100 matches the console's own page size — but noon
+#: ignores it: measured 2026-12-15, every call returns the newest 1 000 orders
+#: (~two months) as one page (`pages=1`), and date/year filters in the body are
+#: ignored too. The loop below still honours `pages` in case that changes.
 _OMS_PAGE_SIZE = 100
 #: Hard cap: fetch at most this many pages (≈1 000 orders) per `fetch_sales` call.
 #: If `data.pages` exceeds this, a truncation note is added to the result.
 _OMS_MAX_PAGES = 10
+#: The OMS history call's own timeout. That 1 000-order answer takes noon 10–17 s
+#: to build (the network leg is ~0.3 s; even a 404 on that host takes ~9 s), so the
+#: shared 20 s `AGGREGATOR_TIMEOUT_SECONDS` sat right on its edge: in the busy
+#: afternoon/evening it tipped over on 5–10 sweeps a day, each of which then wrote
+#: no new orders. DSO has no GrubOps feed, so its noon orders reached MM hours late
+#: (AGG-20261214-054/-055, ~3.5 h). The sweep holds no DB connection while it
+#: fetches, so waiting longer costs nothing but the wait.
+_OMS_TIMEOUT_SECONDS = 60.0
+#: One more try after a transient (timeout / 5xx) OMS failure, after this pause.
+#: Auth failures are not retried — they need a browser, not a second request.
+_OMS_RETRY_DELAY_SECONDS = 5.0
 
 
 def _publication_since(since: datetime) -> datetime:
@@ -1064,13 +1078,7 @@ class NoonClient(BaseAggregatorClient):
         total_pages = 1
 
         for page_no in range(1, _OMS_MAX_PAGES + 1):
-            data = await self.request_json(
-                session,
-                "POST",
-                _OMS_HISTORY_URL,
-                headers=self._rms_headers(session),
-                json_body={"pageNo": page_no, "pageSize": _OMS_PAGE_SIZE},
-            )
+            data = await self._oms_history_page(session, page_no)
             data_block = (data or {}).get("data") if isinstance(data, dict) else None
             if not isinstance(data_block, dict):
                 break
@@ -1104,6 +1112,27 @@ class NoonClient(BaseAggregatorClient):
                 break
 
         return orders, truncation
+
+    async def _oms_history_page(self, session: LoadedSession, page_no: int) -> Any:
+        """One OMS history page, on the long OMS timeout, retried once if transient."""
+        try:
+            return await self._request_oms_history(session, page_no)
+        except AggregatorUnavailableError as exc:
+            logger.warning(
+                "noon OMS history page %s failed (%s); retrying once", page_no, exc
+            )
+            await asyncio.sleep(_OMS_RETRY_DELAY_SECONDS)
+            return await self._request_oms_history(session, page_no)
+
+    async def _request_oms_history(self, session: LoadedSession, page_no: int) -> Any:
+        return await self.request_json(
+            session,
+            "POST",
+            _OMS_HISTORY_URL,
+            headers=self._rms_headers(session),
+            json_body={"pageNo": page_no, "pageSize": _OMS_PAGE_SIZE},
+            timeout=_OMS_TIMEOUT_SECONDS,
+        )
 
     def _order_from_oms(self, order: dict[str, Any]) -> StandardOrder | None:
         """Parse an OMS JSON order into a StandardOrder with items.

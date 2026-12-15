@@ -1025,6 +1025,7 @@ class DeliverooClient(BaseAggregatorClient):
         params: dict[str, Any] | None = None,
         json_body: Any | None = None,
         data: Any | None = None,
+        timeout: float | None = None,
     ) -> Any:
         """One authenticated JSON call, reminting in-band on a stale-but-unexpired JWT.
 
@@ -1043,6 +1044,7 @@ class DeliverooClient(BaseAggregatorClient):
                 params=params,
                 json_body=json_body,
                 data=data,
+                timeout=timeout,
             )
         except AggregatorAuthError:
             reminted = await self._remint_after_stale_token(session)
@@ -1056,6 +1058,7 @@ class DeliverooClient(BaseAggregatorClient):
                 params=params,
                 json_body=json_body,
                 data=data,
+                timeout=timeout,
             )
 
     async def _remint_after_stale_token(

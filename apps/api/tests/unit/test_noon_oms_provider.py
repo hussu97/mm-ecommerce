@@ -809,7 +809,9 @@ async def test_fetch_sales_oms_auth_error_falls_back_to_rms(session_with_tokens)
 
 
 @pytest.mark.asyncio
-async def test_fetch_sales_oms_unavailable_falls_back_to_rms(session_with_tokens):
+async def test_fetch_sales_oms_unavailable_falls_back_to_rms(
+    session_with_tokens, _no_retry_pause
+):
     client = NoonClient()
     since = datetime(2026, 4, 21, 0, 0)
     until = datetime(2026, 4, 22, 0, 0)
@@ -1003,3 +1005,101 @@ async def test_fetch_sales_truncation_note_when_oms_capped(session_with_tokens):
     assert result.truncation_note is not None
     assert "capped" in result.truncation_note.lower() or "OMS" in result.truncation_note
     assert call_count == _OMS_MAX_PAGES
+
+
+# ── OMS timeout + one retry (DSO orders hours late, 2026-12-14) ──────────────
+
+
+@pytest.fixture
+def _no_retry_pause(monkeypatch):
+    import app.services.providers.noon_provider as noon_mod
+
+    monkeypatch.setattr(noon_mod, "_OMS_RETRY_DELAY_SECONDS", 0)
+
+
+async def _rms_rows(session, url, json_body):
+    if "wallet" in url:
+        return _rows_from_csv(_WALLET_CSV_WITH_STATEMENT)
+    if "statement/orders" in url:
+        return _RMS_ORDER_ROWS
+    return []
+
+
+@pytest.mark.asyncio
+async def test_oms_history_uses_its_own_long_timeout(session_with_tokens):
+    import app.services.providers.noon_provider as noon_mod
+
+    client = NoonClient()
+    seen: list[float | None] = []
+
+    async def _fake_request_json(session, method, url, **kwargs):
+        seen.append(kwargs.get("timeout"))
+        return _OMS_PAGE_RESPONSE
+
+    with (
+        patch.object(client, "request_json", side_effect=_fake_request_json),
+        patch.object(client, "_post_tabular", side_effect=_rms_rows),
+    ):
+        await client.fetch_sales(
+            session_with_tokens,
+            since=datetime(2026, 4, 21, 0, 0),
+            until=datetime(2026, 4, 22, 0, 0),
+        )
+
+    assert seen == [noon_mod._OMS_TIMEOUT_SECONDS]
+    assert noon_mod._OMS_TIMEOUT_SECONDS > 20
+
+
+@pytest.mark.asyncio
+async def test_oms_timeout_is_retried_once_and_recovers(
+    session_with_tokens, _no_retry_pause
+):
+    """A one-off noon timeout must not cost the sweep its unsettled orders."""
+    client = NoonClient()
+    calls = 0
+
+    async def _fake_request_json(session, method, url, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise AggregatorUnavailableError("noon unreachable: Operation timed out")
+        return _OMS_PAGE_RESPONSE
+
+    with (
+        patch.object(client, "request_json", side_effect=_fake_request_json),
+        patch.object(client, "_post_tabular", side_effect=_rms_rows),
+    ):
+        result = await client.fetch_sales(
+            session_with_tokens,
+            since=datetime(2026, 4, 21, 0, 0),
+            until=datetime(2026, 4, 22, 0, 0),
+        )
+
+    assert calls == 2
+    assert result.truncation_note is None or "OMS" not in result.truncation_note
+    merged = next(o for o in result.orders if o.external_order_id == "FG4LNN5NPGYI0JA")
+    assert merged.items, "OMS items should be present after the retry"
+
+
+@pytest.mark.asyncio
+async def test_oms_auth_failure_is_not_retried(session_with_tokens, _no_retry_pause):
+    client = NoonClient()
+    calls = 0
+
+    async def _fake_request_json(session, method, url, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise AggregatorAuthError("OMS session dead")
+
+    with (
+        patch.object(client, "request_json", side_effect=_fake_request_json),
+        patch.object(client, "_post_tabular", side_effect=_rms_rows),
+    ):
+        result = await client.fetch_sales(
+            session_with_tokens,
+            since=datetime(2026, 4, 21, 0, 0),
+            until=datetime(2026, 4, 22, 0, 0),
+        )
+
+    assert calls == 1
+    assert "OMS" in (result.truncation_note or "")
