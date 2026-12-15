@@ -118,6 +118,20 @@ function refreshAccessToken(): Promise<boolean> {
   return refreshInFlight;
 }
 
+/**
+ * Sign-in calls whose 401 is the answer, not an expired session. A wrong
+ * password or passkey comes back 401 "Invalid email or password"; treating it
+ * like any other 401 ran a refresh (which also 401s on a signed-out browser)
+ * and replaced that message with "Session expired. Please log in again." That is
+ * how a mistyped password in Muse's in-app browser read as a broken session
+ * (2026-12-15).
+ */
+const SIGN_IN_PATHS = new Set(['/auth/login', '/auth/admin/passkeys/login/verify']);
+
+export function isSignInPath(path: string): boolean {
+  return SIGN_IN_PATHS.has(path.split('?')[0]);
+}
+
 // ─── Core fetch ───────────────────────────────────────────────────────────────
 
 /**
@@ -137,7 +151,7 @@ export async function request<T>(path: string, options: RequestInit = {}, _retry
 
   const res = await fetch(`${API_BASE}${path}`, { ...options, headers, credentials: 'include' });
 
-  if (res.status === 401 && _retry) {
+  if (res.status === 401 && _retry && !isSignInPath(path)) {
     const refreshed = await refreshAccessToken();
     if (refreshed) {
       return request<T>(path, options, false);
