@@ -2053,10 +2053,15 @@ async def process_outbox(db: AsyncSession, *, limit: int = 20) -> dict[str, Any]
         CatalogSyncOutbox,
     )
 
-    jobs = (
+    # Ids, not rows: every job commits (and `sync_product` commits per system),
+    # which expires everything the session loaded. A batch of rows read up front
+    # then lazy-loads the next job's columns outside a greenlet — MissingGreenlet
+    # — so a tick used to finish ONE job and crash, leaving a 27-product queue at
+    # one product per 15 minutes. Each job is read fresh when its turn comes.
+    job_ids = (
         (
             await db.execute(
-                select(CatalogSyncOutbox)
+                select(CatalogSyncOutbox.id)
                 .where(CatalogSyncOutbox.status == OUTBOX_PENDING)
                 .order_by(CatalogSyncOutbox.created_at)
                 .limit(limit)
@@ -2066,7 +2071,10 @@ async def process_outbox(db: AsyncSession, *, limit: int = 20) -> dict[str, Any]
         .all()
     )
     summary: dict[str, Any] = {"processed": 0, "errors": 0}
-    for job in jobs:
+    for job_id in job_ids:
+        job = await db.get(CatalogSyncOutbox, job_id, populate_existing=True)
+        if job is None or job.status != OUTBOX_PENDING:
+            continue  # done meanwhile (a manual resync) — nothing to do
         job.attempts += 1
         try:
             result = await sync_product(db, product_id=job.product_id, dry_run=False)
@@ -2077,7 +2085,7 @@ async def process_outbox(db: AsyncSession, *, limit: int = 20) -> dict[str, Any]
             summary["processed"] += 1
         except Exception as exc:  # noqa: BLE001 — one bad job must not stop the drain
             await db.rollback()
-            job = await db.get(CatalogSyncOutbox, job.id)
+            job = await db.get(CatalogSyncOutbox, job_id)
             if job is not None:
                 job.status = OUTBOX_ERROR
                 job.last_error = str(exc)[:1000]
