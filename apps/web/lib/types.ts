@@ -46,6 +46,8 @@ export interface ProductModifier {
   free_options: number;
   unique_options: boolean;
   display_order: number;
+  /** Offer this group only while this option (another group's) is picked. */
+  requires_option_id?: string | null;
 }
 
 // ─── Product ──────────────────────────────────────────────────────────────────

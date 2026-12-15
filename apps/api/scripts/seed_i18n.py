@@ -133,6 +133,7 @@ EN_TRANSLATIONS: list[tuple[str, str, str]] = [
     ("product", "pick_exactly", "Pick {n}"),
     ("product", "pick_range", "Pick {min}–{max}"),
     ("product", "up_to", "Up to {n}"),
+    ("product", "optional", "Optional"),
     ("product", "add_short", "Add"),
     ("product", "out_of_stock", "Out of Stock"),
     (
@@ -946,6 +947,7 @@ AR_TRANSLATIONS: list[tuple[str, str, str]] = [
     ("product", "pick_exactly", "اختر {n}"),
     ("product", "pick_range", "اختر {min}–{max}"),
     ("product", "up_to", "حتى {n}"),
+    ("product", "optional", "اختياري"),
     ("product", "add_short", "أضف"),
     ("product", "out_of_stock", "نفذ من المخزون"),
     ("product", "sold_out_note", "نفدت الكمية حالياً — وبقية القائمة ما زالت تُخبز."),

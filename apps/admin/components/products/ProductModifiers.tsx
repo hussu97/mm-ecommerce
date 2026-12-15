@@ -23,6 +23,53 @@ interface RulesDraft {
   maximum_options: string;
   free_options: string;
   unique_options: boolean;
+  /** '' = always offered. */
+  requires_option_id: string;
+}
+
+/** An option of another group on this product, which can unlock a group. */
+interface UnlockChoice {
+  id: string;
+  label: string;
+}
+
+/**
+ * The options a group may depend on: those of the product's *other* groups
+ * (a group cannot be unlocked by one of its own options — the server refuses).
+ */
+function unlockChoices(links: ProductModifier[], exceptModifierId: string): UnlockChoice[] {
+  return links
+    .filter(pm => pm.modifier_id !== exceptModifierId)
+    .flatMap(pm =>
+      [...pm.modifier.options]
+        .filter(o => o.is_active)
+        .sort((a, b) => a.display_order - b.display_order)
+        .map(o => ({ id: o.id, label: `${pm.modifier.name}: ${o.name}` })),
+    );
+}
+
+function UnlockSelect({
+  value,
+  choices,
+  onChange,
+  className,
+}: {
+  value: string;
+  choices: UnlockChoice[];
+  onChange: (value: string) => void;
+  className: string;
+}) {
+  return (
+    <select
+      value={value}
+      onChange={e => onChange(e.target.value)}
+      className={className}
+      title="Show this group only when this option is chosen — e.g. a sleeve that fits only the 9-piece box. Never sent to the delivery apps, which cannot express it."
+    >
+      <option value="">Always</option>
+      {choices.map(c => <option key={c.id} value={c.id}>Only with {c.label}</option>)}
+    </select>
+  );
 }
 
 interface OptionDraft {
@@ -48,6 +95,7 @@ function rulesOf(pm: ProductModifier): RulesDraft {
     maximum_options: String(pm.maximum_options),
     free_options: String(pm.free_options),
     unique_options: pm.unique_options,
+    requires_option_id: pm.requires_option_id ?? '',
   };
 }
 
@@ -86,7 +134,8 @@ export function ProductModifiers({ product: initial }: { product: Product }) {
   const [product, setProduct] = useState<Product>(initial);
   const [allModifiers, setAllModifiers] = useState<Modifier[]>([]);
   const [showLinkForm, setShowLinkForm] = useState(false);
-  const [linkForm, setLinkForm] = useState({ modifier_id: '', minimum_options: 0, maximum_options: 1, free_options: 0, unique_options: false });
+  const emptyLinkForm = { modifier_id: '', minimum_options: 0, maximum_options: 1, free_options: 0, unique_options: false, requires_option_id: '' };
+  const [linkForm, setLinkForm] = useState(emptyLinkForm);
   const [linking, setLinking] = useState(false);
   const [linkError, setLinkError] = useState('');
 
@@ -101,9 +150,12 @@ export function ProductModifiers({ product: initial }: { product: Product }) {
     setLinking(true);
     setLinkError('');
     try {
-      setProduct(await productsApi.linkModifier(product.slug, linkForm));
+      setProduct(await productsApi.linkModifier(product.slug, {
+        ...linkForm,
+        requires_option_id: linkForm.requires_option_id || null,
+      }));
       setShowLinkForm(false);
-      setLinkForm({ modifier_id: '', minimum_options: 0, maximum_options: 1, free_options: 0, unique_options: false });
+      setLinkForm(emptyLinkForm);
     } catch (err) {
       setLinkError(err instanceof ApiError ? err.message : 'Failed to link modifier.');
     } finally {
@@ -168,6 +220,15 @@ export function ProductModifiers({ product: initial }: { product: Product }) {
                 />
                 Unique
               </label>
+              <div className="col-span-2">
+                <label className="text-[11px] font-body uppercase tracking-widest text-gray-500 block mb-1">Offered</label>
+                <UnlockSelect
+                  value={linkForm.requires_option_id}
+                  choices={unlockChoices(links, linkForm.modifier_id)}
+                  onChange={v => setLinkForm(f => ({ ...f, requires_option_id: v }))}
+                  className="w-full border border-gray-300 text-xs font-body px-2 py-1.5 bg-white focus:outline-none focus:border-primary"
+                />
+              </div>
             </div>
           </div>
           <div className="flex gap-2">
@@ -183,6 +244,7 @@ export function ProductModifiers({ product: initial }: { product: Product }) {
             key={pm.id}
             slug={product.slug}
             link={pm}
+            unlockChoices={unlockChoices(links, pm.modifier_id)}
             onSaved={setProduct}
             onModifierSaved={modifier => setProduct(p => withModifier(p, modifier))}
             onUnlink={async () => {
@@ -224,12 +286,14 @@ export function ProductModifiers({ product: initial }: { product: Product }) {
 function ModifierGroupCard({
   slug,
   link,
+  unlockChoices: choices,
   onSaved,
   onModifierSaved,
   onUnlink,
 }: {
   slug: string;
   link: ProductModifier;
+  unlockChoices: UnlockChoice[];
   onSaved: (product: Product) => void;
   onModifierSaved: (modifier: Modifier) => void;
   onUnlink: () => Promise<void>;
@@ -246,7 +310,8 @@ function ModifierGroupCard({
     rules.minimum_options !== saved.minimum_options ||
     rules.maximum_options !== saved.maximum_options ||
     rules.free_options !== saved.free_options ||
-    rules.unique_options !== saved.unique_options;
+    rules.unique_options !== saved.unique_options ||
+    rules.requires_option_id !== saved.requires_option_id;
 
   // Active options first in their menu order, the switched-off ones after.
   const options = [...link.modifier.options].sort(
@@ -309,6 +374,10 @@ function ModifierGroupCard({
           maximum_options: Number(rules.maximum_options),
           free_options: Number(rules.free_options),
           unique_options: rules.unique_options,
+          // Null leaves the condition as it is; clearing it is explicit.
+          requires_option_id: rules.requires_option_id || null,
+          clear_requires_option:
+            rules.requires_option_id === '' && saved.requires_option_id !== '',
         }));
         done += 1;
       }
@@ -386,6 +455,17 @@ function ModifierGroupCard({
             />
             Unique
           </label>
+          {(choices.length > 0 || rules.requires_option_id) && (
+            <label className="block">
+              <span className="block text-[10px] font-body uppercase tracking-widest text-gray-500 mb-0.5">Offered</span>
+              <UnlockSelect
+                value={rules.requires_option_id}
+                choices={choices}
+                onChange={v => setRules(r => ({ ...r, requires_option_id: v }))}
+                className={`max-w-[16rem] border px-2 py-1 text-xs font-body bg-white focus:outline-none focus:border-primary ${rules.requires_option_id !== saved.requires_option_id ? 'border-amber-400 bg-amber-50' : 'border-gray-300'}`}
+              />
+            </label>
+          )}
           <Button
             type="button"
             variant="danger"
