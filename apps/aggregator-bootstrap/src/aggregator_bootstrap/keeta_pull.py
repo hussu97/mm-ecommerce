@@ -649,7 +649,8 @@ async def create_keeta_spu(
 # merchant product bundle (`sailorfe.b.pc/product`) the same day:
 #   POST choiceGroup/w/saveChoiceGroup  {…group, shopId, currencyCode}
 #   POST choiceGroup/w/updateChoiceGroupSkuStatusSingle
-#        {choiceGroupId, choiceGroupSkuId, choiceGroupIds:[], status:0|1}
+#        {shopId, choiceGroupId, choiceGroupSkuId, choiceGroupIds:[], status:0|1}
+#        (shopId is required in the body — 107000100 without it, live 2026-12-16)
 # A size sold out in MM is created with `status: 0` (listed, not orderable).
 KEETA_CHOICE_GROUP_LIST_ENDPOINT = "/api/sailorProduct/choiceGroup/r/listChoiceGroup"
 KEETA_CHOICE_GROUP_SAVE_ENDPOINT = "/api/sailorProduct/choiceGroup/w/saveChoiceGroup"
@@ -1034,6 +1035,10 @@ async def reconcile_keeta_availability(
                             KEETA_CHOICE_SKU_STATUS_ENDPOINT,
                             shop_id,
                             {
+                                # Without shopId in the body Keeta answers
+                                # 107000100 "shopId not exist!" (live,
+                                # 2026-12-16) — the header alone is not enough.
+                                "shopId": int(shop_id),
                                 "choiceGroupId": int(sku["group_id"]),
                                 "choiceGroupSkuId": int(sku["sku_id"]),
                                 "choiceGroupIds": [],

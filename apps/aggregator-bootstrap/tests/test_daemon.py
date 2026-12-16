@@ -684,7 +684,13 @@ async def test_keeta_availability_reads_plans_then_writes(monkeypatch):
     assert [
         p for e, p in writes if e == keeta_pull.KEETA_CHOICE_SKU_STATUS_ENDPOINT
     ] == [
-        {"choiceGroupId": 500, "choiceGroupSkuId": 2, "choiceGroupIds": [], "status": 0}
+        {
+            "shopId": 1644170195,
+            "choiceGroupId": 500,
+            "choiceGroupSkuId": 2,
+            "choiceGroupIds": [],
+            "status": 0,
+        }
     ]
 
 
