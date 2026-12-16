@@ -409,6 +409,21 @@ def plan_channel(
         else:
             plan.changes.append(change)
 
+    # Per portal product: is every one of its sizes out in MM? Only when all of
+    # them resolved — one unmatched size and the answer is unknown.
+    sizes_out: dict[str, bool] = {}
+    sizes_unknown: set[str] = set()
+    for it in items:
+        if it.kind != OPTION or it.parent_ref is None:
+            continue
+        oid = resolution.options.get((it.parent_ref, it.ref))
+        if oid is None:
+            sizes_unknown.add(it.parent_ref)
+            continue
+        sizes_out[it.parent_ref] = sizes_out.get(it.parent_ref, True) and (
+            oid in desired.off_options
+        )
+
     parent_pid: dict[str, uuid.UUID] = {}
     for it in items:
         if it.kind != PRODUCT:
@@ -424,6 +439,18 @@ def plan_channel(
             reason = "out in MM"
         else:
             reason = "on sale in MM"
+        if (
+            not it.available
+            and pid not in desired.off_products
+            and sizes_out.get(it.ref)
+            and it.ref not in sizes_unknown
+        ):
+            # On in MM, but every size it sells is out, so nothing on it can be
+            # bought. noon reports such a product out by itself (its `isOos`
+            # follows its sizes) and ignores an "on" — pushing one would repeat
+            # every tick for nothing. Off on the portal is the right answer.
+            plan.in_sync += 1
+            continue
         compare(
             it,
             pid not in desired.off_products,

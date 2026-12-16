@@ -488,3 +488,31 @@ def test_render_lists_every_line_the_owner_reviews():
     assert "OFF 1" in text and "HELD ON 2" in text and "CONFLICT 9" in text
     assert "UNMATCHED product Mystery" in text and "noon: ERROR x" in text
     assert "[dry run]" in text
+
+
+def test_product_with_every_size_out_is_not_pushed_on():
+    # noon marks a product out when all its sizes are out and ignores an "on"
+    # (Lotus Cookie Melt at DSO, 2026-12-16); re-sending it every tick is noise.
+    items = [
+        _p("L", "Lotus Cookie Melt", False, channel="noon"),
+        _o("L250", "250 grams", False, "L", "Lotus Cookie Melt", channel="noon"),
+        _o("L500", "500 grams", False, "L", "Lotus Cookie Melt", channel="noon"),
+    ]
+    res = Resolution(
+        products={"L": P_BOX},
+        options={("L", "L250"): O_BOX_6, ("L", "L500"): O_BOX_9},
+    )
+    all_out = plan_channel("noon", items, res, _desired(off_options=[O_BOX_6, O_BOX_9]))
+    assert all_out.changes == [] and all_out.in_sync == 3
+
+    # One size back in stock: the product and that size go on.
+    one_back = plan_channel("noon", items, res, _desired(off_options=[O_BOX_9]))
+    assert {(c.ref, c.available) for c in one_back.changes} == {
+        ("L", True),
+        ("L250", True),
+    }
+
+    # A size MM cannot match: not known to be all out, so MM's "on" stands.
+    partial = Resolution(products={"L": P_BOX}, options={("L", "L250"): O_BOX_6})
+    unknown = plan_channel("noon", items, partial, _desired(off_options=[O_BOX_6]))
+    assert ("L", True) in {(c.ref, c.available) for c in unknown.changes}
