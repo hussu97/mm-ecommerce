@@ -468,3 +468,36 @@ async def test_a_worker_report_for_a_reversed_toggle_does_not_move_the_chip(
         await db.commit()
     row = (await _rows(Session, branch_id))["keeta"]
     assert row.desired == "open" and row.status == "pending"
+
+
+async def test_an_item_reconcile_is_never_handed_out_as_a_shop_status(
+    Session, writers, live_writes
+):
+    # `portal_availability` queues `keeta_item_status` on the same table. A
+    # worker that predates that kind polls and claims with no `kind`, and must
+    # never see it — it would run "reconcile" as a shop open/close.
+    branch_id = await _branch(Session, channels=("keeta",))
+    async with Session() as db:
+        await worker_commands.queue(
+            db,
+            channel="keeta",
+            kind=worker_commands.KEETA_ITEM_STATUS,
+            branch_id=branch_id,
+            external_shop_id="shop",
+            desired="reconcile",
+        )
+        await db.commit()
+        shop_claims = await worker_commands.claim(db, channel="keeta")
+        assert all(c.branch_id != branch_id for c in shop_claims)
+        assert (
+            await worker_commands.waiting(
+                db, channel="keeta", kind=worker_commands.KEETA_ITEM_STATUS
+            )
+            >= 1
+        )
+        items = await worker_commands.claim(
+            db, channel="keeta", kind=worker_commands.KEETA_ITEM_STATUS
+        )
+        await db.commit()
+    mine = [c for c in items if c.branch_id == branch_id]
+    assert len(mine) == 1 and mine[0].desired == "reconcile"

@@ -50,6 +50,9 @@ class JobKind(IntEnum):
     #: Keeta in-page hours write (today's window / close). Nightly, after finance,
     #: lowest priority so it never blocks a heal or an orders pull on the one Chrome.
     KEETA_HOURS = 8
+    #: MM's item availability onto a Keeta shop (`portal_availability` on the
+    #: API, hourly). Background: a heal, busy mode and orders all go first.
+    KEETA_ITEM_STATUS = 9
 
 
 @dataclass(order=True)

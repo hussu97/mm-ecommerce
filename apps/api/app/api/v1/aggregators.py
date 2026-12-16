@@ -84,6 +84,8 @@ from app.schemas.aggregator import (
     DeliverooFinanceResult,
     DeliverooMenuPush,
     DeliverooMenuResult,
+    KeetaAvailabilityPlanIn,
+    KeetaAvailabilityPlanOut,
     KeetaFinancePush,
     KeetaFinanceResult,
     KeetaHoursResult,
@@ -109,6 +111,7 @@ from app.services.aggregators import (
     crypto,
     ingest,
     mapping,
+    portal_availability,
     session_store,
     settlement_reconcile,
     statement_categories,
@@ -1399,18 +1402,20 @@ async def worker_keeta_hours_result(
 @router.get("/worker/commands/waiting", response_model=WorkerCommandsWaitingOut)
 async def worker_commands_waiting(
     channel: str = Query(..., max_length=20),
+    kind: str = Query(worker_commands.KEETA_SHOP_STATUS, max_length=40),
     _: None = Depends(_require_push_token),
     db: AsyncSession = Depends(get_db),
 ) -> WorkerCommandsWaitingOut:
     """The worker's cheap poll: is there anything for the browser to do?"""
     return WorkerCommandsWaitingOut(
-        waiting=await worker_commands.waiting(db, channel=channel)
+        waiting=await worker_commands.waiting(db, channel=channel, kind=kind)
     )
 
 
 @router.post("/worker/commands/claim", response_model=WorkerCommandClaimOut)
 async def worker_claim_commands(
     channel: str = Query(..., max_length=20),
+    kind: str = Query(worker_commands.KEETA_SHOP_STATUS, max_length=40),
     _: None = Depends(_require_push_token),
     db: AsyncSession = Depends(get_db),
 ) -> WorkerCommandClaimOut:
@@ -1420,8 +1425,12 @@ async def worker_claim_commands(
     browser job is about to run. It rests or opens each shop with Keeta's own
     store-status verbs; `dry_run` keeps the live decision on the API side.
     """
-    rows = await worker_commands.claim(db, channel=channel)
-    dry_run = not settings.BRANCH_HOURS_SYNC_LIVE
+    rows = await worker_commands.claim(db, channel=channel, kind=kind)
+    if kind == worker_commands.KEETA_ITEM_STATUS:
+        # Advisory only: the plan route decides dry-run against its own read.
+        dry_run = not portal_availability.is_live(channel)
+    else:
+        dry_run = not settings.BRANCH_HOURS_SYNC_LIVE
     out = [
         WorkerCommandOut(
             id=row.id,
@@ -1429,10 +1438,34 @@ async def worker_claim_commands(
             branch_id=row.branch_id,
             desired=row.desired,
             dry_run=dry_run,
+            kind=row.kind,
         )
         for row in rows
     ]
     return WorkerCommandClaimOut(commands=out)
+
+
+@router.post("/worker/keeta-availability/plan", response_model=KeetaAvailabilityPlanOut)
+async def worker_keeta_availability_plan(
+    body: KeetaAvailabilityPlanIn,
+    _: None = Depends(_require_push_token),
+    db: AsyncSession = Depends(get_db),
+) -> KeetaAvailabilityPlanOut:
+    """Plan one Keeta shop's item + size availability against the worker's own
+    fresh read of it (`portal_availability.plan_keeta_shop`), so the read and
+    the write happen in one browser run. Read-only here; the worker writes."""
+    plan, writes = await portal_availability.plan_keeta_shop(
+        db,
+        shop_id=body.shop_id,
+        payload={"spus": body.spus, "choiceGroups": body.choice_groups},
+    )
+    return KeetaAvailabilityPlanOut(
+        dry_run=writes["dry_run"],
+        spu=writes["spu"],
+        choice_skus=writes["choice_skus"],
+        summary=plan.summary(),
+        report=portal_availability.render(f"keeta shop {body.shop_id}", [plan]),
+    )
 
 
 @router.post(

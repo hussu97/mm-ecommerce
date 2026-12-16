@@ -502,6 +502,31 @@ async def set_keeta_shop_status_in_page(
     return results
 
 
+async def reconcile_keeta_availability_in_page(
+    commands: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """MM's item + size availability onto each commanded Keeta shop, on the
+    persistent profile (one Chrome, torn down after). The API plans each shop
+    against this run's own read; dry-run is the API's call, per plan."""
+    from .engine import async_playwright
+    from .keeta_pull import reconcile_keeta_availability
+    from .push import plan_keeta_availability
+
+    async with async_playwright() as pw:
+        opened = await _open_persistent(pw, "keeta")
+        try:
+            results = await reconcile_keeta_availability(
+                opened.context, commands, plan_for=plan_keeta_availability
+            )
+        finally:
+            await opened.close()
+    logger.info(
+        "keeta availability: %s",
+        [{k: r.get(k) for k in ("id", "ok", "dry_run", "applied")} for r in results],
+    )
+    return results
+
+
 async def write_keeta_hours_in_page(
     *,
     windows: list[dict[str, Any]] | None = None,

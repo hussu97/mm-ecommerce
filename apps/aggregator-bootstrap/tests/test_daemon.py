@@ -474,9 +474,9 @@ async def test_scheduler_enqueues_menu_when_interval_positive(monkeypatch, tmp_p
 async def test_command_poll_enqueues_only_when_something_waits(monkeypatch):
     waiting = {"n": 0}
 
-    async def _waiting(channel):
+    async def _waiting(channel, kind=push.KEETA_SHOP_STATUS):
         assert channel == "keeta"
-        return waiting["n"]
+        return waiting["n"] if kind == push.KEETA_SHOP_STATUS else 0
 
     monkeypatch.setattr(push, "commands_waiting", _waiting)
     q = JobQueue()
@@ -488,7 +488,7 @@ async def test_command_poll_enqueues_only_when_something_waits(monkeypatch):
 
 
 async def test_command_poll_survives_an_api_blip(monkeypatch):
-    async def _boom(channel):
+    async def _boom(channel, kind=push.KEETA_SHOP_STATUS):
         raise RuntimeError("api down")
 
     monkeypatch.setattr(push, "commands_waiting", _boom)
@@ -505,7 +505,8 @@ async def test_shop_status_rests_and_opens_and_reports_each(monkeypatch):
     seen: dict = {}
     reported: list[tuple[str, bool, str | None]] = []
 
-    async def _claim(channel):
+    async def _claim(channel, kind=push.KEETA_SHOP_STATUS):
+        assert kind == push.KEETA_SHOP_STATUS
         return commands
 
     async def _set(cmds, *, dry_run):
@@ -539,7 +540,7 @@ async def test_shop_status_rests_and_opens_and_reports_each(monkeypatch):
 async def test_shop_status_reports_failure_when_the_browser_dies(monkeypatch):
     reported: list[tuple[str, bool]] = []
 
-    async def _claim(channel):
+    async def _claim(channel, kind=push.KEETA_SHOP_STATUS):
         return [{"id": "c1", "shop_id": "111", "desired": "closed", "dry_run": False}]
 
     async def _set(cmds, *, dry_run):
@@ -557,6 +558,134 @@ async def test_shop_status_reports_failure_when_the_browser_dies(monkeypatch):
             Job(kind=JobKind.KEETA_SHOP_STATUS, seq=0, channel="keeta")
         )
     assert reported == [("c1", False)]
+
+
+async def test_command_poll_enqueues_an_item_reconcile_on_its_own_kind(monkeypatch):
+    async def _waiting(channel, kind=push.KEETA_SHOP_STATUS):
+        return 1 if kind == push.KEETA_ITEM_STATUS else 0
+
+    monkeypatch.setattr(push, "commands_waiting", _waiting)
+    q = JobQueue()
+    await daemon._command_poll(q)
+    assert q.pending() == {(JobKind.KEETA_ITEM_STATUS, "keeta")}
+
+
+async def test_item_status_claims_its_kind_and_reports_the_plan(monkeypatch):
+    claimed: list[str] = []
+    reported: list[tuple] = []
+
+    async def _claim(channel, kind=push.KEETA_SHOP_STATUS):
+        claimed.append(kind)
+        return [{"id": "c1", "shop_id": "1644170195", "desired": "reconcile"}]
+
+    async def _reconcile(cmds):
+        return [
+            {
+                "id": "c1",
+                "ok": True,
+                "dry_run": True,
+                "planned": {"to_off": 2},
+                "report": "== keeta ==",
+                "applied": 0,
+            }
+        ]
+
+    async def _report(command_id, *, ok, dry_run, error=None, result=None):
+        reported.append((command_id, ok, dry_run, result))
+
+    monkeypatch.setattr(push, "claim_commands", _claim)
+    monkeypatch.setattr(warm, "reconcile_keeta_availability_in_page", _reconcile)
+    monkeypatch.setattr(push, "push_command_result", _report)
+
+    await daemon._dispatch(Job(kind=JobKind.KEETA_ITEM_STATUS, seq=0, channel="keeta"))
+
+    assert claimed == [push.KEETA_ITEM_STATUS]
+    assert reported == [
+        (
+            "c1",
+            True,
+            True,
+            {"planned": {"to_off": 2}, "applied": 0, "report": "== keeta =="},
+        )
+    ]
+
+
+async def test_keeta_availability_reads_plans_then_writes(monkeypatch):
+    from aggregator_bootstrap import keeta_pull
+
+    posts: list[tuple[str, dict]] = []
+
+    async def _signed(page, endpoint, shop_id, payload):
+        posts.append((endpoint, payload))
+        if endpoint == keeta_pull.KEETA_SPU_ENDPOINT:
+            return {"code": 0, "data": {"spuList": [{"id": 11, "status": 1}]}}
+        if endpoint == keeta_pull.KEETA_CHOICE_GROUP_LIST_ENDPOINT:
+            return {"code": 0, "data": {"list": [{"id": 500}]}}
+        return {"code": 0}
+
+    async def _prime(page, who):
+        return None
+
+    class _Page:
+        async def close(self):
+            return None
+
+    class _Ctx:
+        async def new_page(self):
+            return _Page()
+
+    seen: dict = {}
+
+    async def _plan(shop_id, spus, groups):
+        seen.update(shop=shop_id, spus=spus, groups=groups)
+        return {
+            "dry_run": dry["v"],
+            "spu": {"11": 0, "12": 1},
+            "choice_skus": [{"group_id": "500", "sku_id": "2", "status": 0}],
+            "summary": {"to_off": 2, "to_on": 1},
+            "report": "r",
+        }
+
+    monkeypatch.setattr(keeta_pull, "_signed_post", _signed)
+    monkeypatch.setattr(keeta_pull, "_prime_keeta_session", _prime)
+    cmd = [{"id": "c1", "shop_id": "1644170195"}]
+
+    dry = {"v": True}
+    out = await keeta_pull.reconcile_keeta_availability(_Ctx(), cmd, plan_for=_plan)
+    assert seen["shop"] == "1644170195" and seen["groups"] == [{"id": 500}]
+    assert out[0]["ok"] and out[0]["dry_run"] and out[0]["applied"] == 0
+    assert not any(
+        e
+        in (
+            keeta_pull.KEETA_SPU_BATCH_STATUS_ENDPOINT,
+            keeta_pull.KEETA_CHOICE_SKU_STATUS_ENDPOINT,
+        )
+        for e, _ in posts
+    )
+
+    posts.clear()
+    dry["v"] = False
+    out = await keeta_pull.reconcile_keeta_availability(_Ctx(), cmd, plan_for=_plan)
+    writes = [
+        (e, p)
+        for e, p in posts
+        if e
+        in (
+            keeta_pull.KEETA_SPU_BATCH_STATUS_ENDPOINT,
+            keeta_pull.KEETA_CHOICE_SKU_STATUS_ENDPOINT,
+        )
+    ]
+    assert out[0]["ok"] and out[0]["applied"] == 3
+    assert {
+        (p.get("status"), tuple(p.get("idList") or ()))
+        for e, p in writes
+        if e == keeta_pull.KEETA_SPU_BATCH_STATUS_ENDPOINT
+    } == {(0, (11,)), (1, (12,))}
+    assert [
+        p for e, p in writes if e == keeta_pull.KEETA_CHOICE_SKU_STATUS_ENDPOINT
+    ] == [
+        {"choiceGroupId": 500, "choiceGroupSkuId": 2, "choiceGroupIds": [], "status": 0}
+    ]
 
 
 def test_keeta_shop_status_bodies_are_the_portals_own():

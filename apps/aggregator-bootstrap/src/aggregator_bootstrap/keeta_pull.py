@@ -959,6 +959,110 @@ async def set_keeta_spu_status(
         await page.close()
 
 
+async def _list_spus(page: Any, shop_id: Any) -> list[dict]:
+    out: list[dict] = []
+    for page_num in range(1, 20):
+        res = await _signed_post(
+            page,
+            KEETA_SPU_ENDPOINT,
+            shop_id,
+            {"shopId": int(shop_id), "pageNum": page_num, "pageSize": 200},
+        )
+        rows = ((res or {}).get("data") or {}).get("spuList") or []
+        out.extend(rows)
+        if len(rows) < 200:
+            break
+    return out
+
+
+def _ok(res: Any) -> bool:
+    return isinstance(res, dict) and res.get("code") == 0
+
+
+async def reconcile_keeta_availability(
+    context: Any,
+    commands: list[dict[str, Any]],
+    *,
+    plan_for: Any,
+) -> list[dict[str, Any]]:
+    """MM's availability onto each commanded Keeta shop, in one browser run.
+
+    Per shop: read every spu and choice group (the shop's ACTUAL state), ask the
+    API for the plan against that read (`plan_for(shop_id, spus, groups)` →
+    `{dry_run, spu: {id: 0|1}, choice_skus: [{group_id, sku_id, status}],
+    summary, report}`), and — unless it is a dry run — write it: spus through
+    `batchUpdateSpuStatus`, sizes through `updateChoiceGroupSkuStatusSingle`.
+    Reading and writing in the same page means nothing stale sits between the
+    diff and the write. One result per command, for the API's trail."""
+    page = await context.new_page()
+    results: list[dict[str, Any]] = []
+    try:
+        await _prime_keeta_session(page, "keeta availability")
+        for command in commands:
+            shop_id = command.get("shop_id")
+            out: dict[str, Any] = {"id": command.get("id"), "ok": False}
+            try:
+                spus = await _list_spus(page, shop_id)
+                groups = await _list_choice_groups(page, shop_id)
+                plan = await plan_for(str(shop_id), spus, groups)
+                dry = bool(plan.get("dry_run", True))
+                errors: list[str] = []
+                applied = 0
+                if not dry:
+                    by_status: dict[int, list[int]] = {}
+                    for spu_id, status in (plan.get("spu") or {}).items():
+                        by_status.setdefault(int(status), []).append(int(spu_id))
+                    for status, ids in by_status.items():
+                        res = await _signed_post(
+                            page,
+                            KEETA_SPU_BATCH_STATUS_ENDPOINT,
+                            shop_id,
+                            {
+                                "shopId": int(shop_id),
+                                "idList": ids,
+                                "status": status,
+                                "spuChoiceGroupList": [],
+                            },
+                        )
+                        if _ok(res):
+                            applied += len(ids)
+                        else:
+                            errors.append(f"spu {ids} -> {status}: {res}")
+                    for sku in plan.get("choice_skus") or []:
+                        res = await _signed_post(
+                            page,
+                            KEETA_CHOICE_SKU_STATUS_ENDPOINT,
+                            shop_id,
+                            {
+                                "choiceGroupId": int(sku["group_id"]),
+                                "choiceGroupSkuId": int(sku["sku_id"]),
+                                "choiceGroupIds": [],
+                                "status": int(sku["status"]),
+                            },
+                        )
+                        if _ok(res):
+                            applied += 1
+                        else:
+                            errors.append(
+                                f"choice {sku['group_id']}:{sku['sku_id']} -> "
+                                f"{sku['status']}: {res}"
+                            )
+                out.update(
+                    ok=not errors,
+                    dry_run=dry,
+                    error="; ".join(errors)[:1500] or None,
+                    planned=plan.get("summary"),
+                    report=(plan.get("report") or "")[:6000],
+                    applied=applied,
+                )
+            except Exception as exc:  # noqa: BLE001 — one shop must not stop the rest
+                out.update(ok=False, error=str(exc)[:500])
+            results.append(out)
+    finally:
+        await page.close()
+    return results
+
+
 # ── item image (Meituan "Venus" upload) ──────────────────────────────────────
 # Keeta rejects a foreign picUrl (`107000224 "Incorrect picture URL"`), so a photo
 # must be uploaded to keeta's own Venus store first, then attached to the SPU. The

@@ -477,6 +477,27 @@ class Settings(BaseSettings):
     #: human-paced, and a shorter tick would only spend somebody else's quota.
     GRUBOPS_RECONCILE_TICK_SECONDS: int = 120
 
+    # ── Direct-portal availability (non-Foodics branches: DSO) ────────────────
+    #: The GrubOps reconcile's twin for a branch with no Foodics behind it: its
+    #: Careem / noon / Keeta outlets are written portal by portal, so MM's
+    #: availability there (`branch_products` / `branch_modifier_options`) is
+    #: pushed to each portal directly, diffed against the portal's ACTUAL state.
+    #: Off by default. On, it reads every portal and logs the plan each tick.
+    #: See `services/aggregators/portal_availability.py`.
+    PORTAL_AVAILABILITY_RECONCILE_ENABLED: bool = False
+    #: Comma-separated channels allowed to WRITE (`careem,noon,keeta`). Empty =
+    #: dry run everywhere, which is how it ships. Careem *options* (sizes) take
+    #: their own token, `careem:options`, because that write has not yet been
+    #: verified against a live outlet.
+    PORTAL_AVAILABILITY_LIVE_CHANNELS: str = ""
+    #: `both` pushes MM's answer either way; `off_only` only ever takes things
+    #: off sale, for while a branch's MM availability is not yet trusted to put
+    #: things back on.
+    PORTAL_AVAILABILITY_DIRECTION: str = "both"
+    #: Ten minutes, not two: Careem has no bulk read, so a tick walks every
+    #: product's size groups one call at a time.
+    PORTAL_AVAILABILITY_RECONCILE_TICK_SECONDS: int = 600
+
     # ── GrubOps orders (aggregator order ingest) ──────────────────────────────
     #: The other direction from the OOS sync: pull Talabat/Noon/Careem/Deliveroo/
     #: Keeta orders out of GrubOps and land them in `orders` as `source=aggregator`.

@@ -399,6 +399,17 @@ async def start_storefront_schedulers() -> list[asyncio.Task]:
             spawn_tracked(grubops_reconcile.run_forever(), name="grubops_reconcile")
         )
 
+    # The same reconcile for a branch with no Foodics (DSO): MM's availability
+    # straight onto its own Careem / noon / Keeta outlets. Its own flag, and a
+    # dry run until channels are listed live. Storefront only, like its
+    # neighbours.
+    if settings.PORTAL_AVAILABILITY_RECONCILE_ENABLED:
+        from app.services.aggregators import portal_availability
+
+        background.append(
+            spawn_tracked(portal_availability.run_forever(), name="portal_availability")
+        )
+
     # The order-ingest loop, the OOS sync's mirror image: it reads
     # aggregator orders out of the same console rather than pushing
     # availability in. Its own flag, because ingesting orders and

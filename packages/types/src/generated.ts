@@ -994,6 +994,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/aggregators/worker/keeta-availability/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Worker Keeta Availability Plan
+         * @description Plan one Keeta shop's item + size availability against the worker's own
+         *     fresh read of it (`portal_availability.plan_keeta_shop`), so the read and
+         *     the write happen in one browser run. Read-only here; the worker writes.
+         */
+        post: operations["worker_keeta_availability_plan_api_v1_aggregators_worker_keeta_availability_plan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/aggregators/worker/keeta/hours": {
         parameters: {
             query?: never;
@@ -17416,6 +17438,58 @@ export interface components {
             source_order_id: string;
         };
         /**
+         * KeetaAvailabilityPlanIn
+         * @description The worker's fresh in-page read of one Keeta shop, to plan against.
+         */
+        KeetaAvailabilityPlanIn: {
+            /** Choice Groups */
+            choice_groups?: {
+                [key: string]: unknown;
+            }[];
+            /** Shop Id */
+            shop_id: string;
+            /** Spus */
+            spus?: {
+                [key: string]: unknown;
+            }[];
+        };
+        /**
+         * KeetaAvailabilityPlanOut
+         * @description What the worker should write to make the shop match MM.
+         *
+         *     `spu` maps spuId → 1 (on shelf) / 0 (off); `choice_skus` are the size
+         *     statuses. `dry_run` true = report only. `report` is the plain-text plan for
+         *     the command's result trail.
+         */
+        KeetaAvailabilityPlanOut: {
+            /** Choice Skus */
+            choice_skus?: components["schemas"]["KeetaChoiceSkuStatus"][];
+            /** Dry Run */
+            dry_run: boolean;
+            /**
+             * Report
+             * @default
+             */
+            report: string;
+            /** Spu */
+            spu?: {
+                [key: string]: number;
+            };
+            /** Summary */
+            summary?: {
+                [key: string]: unknown;
+            };
+        };
+        /** KeetaChoiceSkuStatus */
+        KeetaChoiceSkuStatus: {
+            /** Group Id */
+            group_id: string;
+            /** Sku Id */
+            sku_id: string;
+            /** Status */
+            status: number;
+        };
+        /**
          * KeetaFinancePush
          * @description A batch of in-page-fetched Keeta finance payloads, pushed in for ingest.
          *
@@ -26795,6 +26869,11 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /**
+             * Kind
+             * @default keeta_shop_status
+             */
+            kind: string;
             /** Shop Id */
             shop_id: string;
         };
@@ -28507,6 +28586,7 @@ export interface operations {
         parameters: {
             query: {
                 channel: string;
+                kind?: string;
             };
             header?: {
                 authorization?: string | null;
@@ -28540,6 +28620,7 @@ export interface operations {
         parameters: {
             query: {
                 channel: string;
+                kind?: string;
             };
             header?: {
                 authorization?: string | null;
@@ -28593,6 +28674,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkerCommandResultOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    worker_keeta_availability_plan_api_v1_aggregators_worker_keeta_availability_plan_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeetaAvailabilityPlanIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeetaAvailabilityPlanOut"];
                 };
             };
             /** @description Validation Error */

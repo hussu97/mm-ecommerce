@@ -498,6 +498,8 @@ class WorkerCommandOut(BaseModel):
     branch_id: UUID
     desired: str
     dry_run: bool
+    #: `keeta_shop_status` (busy mode) or `keeta_item_status` (availability).
+    kind: str = "keeta_shop_status"
 
 
 class WorkerCommandsWaitingOut(BaseModel):
@@ -506,6 +508,34 @@ class WorkerCommandsWaitingOut(BaseModel):
 
 class WorkerCommandClaimOut(BaseModel):
     commands: list[WorkerCommandOut] = Field(default_factory=list)
+
+
+class KeetaAvailabilityPlanIn(BaseModel):
+    """The worker's fresh in-page read of one Keeta shop, to plan against."""
+
+    shop_id: str
+    spus: list[dict] = Field(default_factory=list)
+    choice_groups: list[dict] = Field(default_factory=list)
+
+
+class KeetaChoiceSkuStatus(BaseModel):
+    group_id: str
+    sku_id: str
+    status: int
+
+
+class KeetaAvailabilityPlanOut(BaseModel):
+    """What the worker should write to make the shop match MM.
+
+    `spu` maps spuId → 1 (on shelf) / 0 (off); `choice_skus` are the size
+    statuses. `dry_run` true = report only. `report` is the plain-text plan for
+    the command's result trail."""
+
+    dry_run: bool
+    spu: dict[str, int] = Field(default_factory=dict)
+    choice_skus: list[KeetaChoiceSkuStatus] = Field(default_factory=list)
+    summary: dict = Field(default_factory=dict)
+    report: str = ""
 
 
 class WorkerCommandResultIn(BaseModel):

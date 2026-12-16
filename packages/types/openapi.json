@@ -20254,6 +20254,97 @@
         "title": "JoinOrderRequest",
         "type": "object"
       },
+      "KeetaAvailabilityPlanIn": {
+        "description": "The worker's fresh in-page read of one Keeta shop, to plan against.",
+        "properties": {
+          "choice_groups": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Choice Groups",
+            "type": "array"
+          },
+          "shop_id": {
+            "title": "Shop Id",
+            "type": "string"
+          },
+          "spus": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Spus",
+            "type": "array"
+          }
+        },
+        "required": [
+          "shop_id"
+        ],
+        "title": "KeetaAvailabilityPlanIn",
+        "type": "object"
+      },
+      "KeetaAvailabilityPlanOut": {
+        "description": "What the worker should write to make the shop match MM.\n\n`spu` maps spuId \u2192 1 (on shelf) / 0 (off); `choice_skus` are the size\nstatuses. `dry_run` true = report only. `report` is the plain-text plan for\nthe command's result trail.",
+        "properties": {
+          "choice_skus": {
+            "items": {
+              "$ref": "#/components/schemas/KeetaChoiceSkuStatus"
+            },
+            "title": "Choice Skus",
+            "type": "array"
+          },
+          "dry_run": {
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "report": {
+            "default": "",
+            "title": "Report",
+            "type": "string"
+          },
+          "spu": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Spu",
+            "type": "object"
+          },
+          "summary": {
+            "additionalProperties": true,
+            "title": "Summary",
+            "type": "object"
+          }
+        },
+        "required": [
+          "dry_run"
+        ],
+        "title": "KeetaAvailabilityPlanOut",
+        "type": "object"
+      },
+      "KeetaChoiceSkuStatus": {
+        "properties": {
+          "group_id": {
+            "title": "Group Id",
+            "type": "string"
+          },
+          "sku_id": {
+            "title": "Sku Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "group_id",
+          "sku_id",
+          "status"
+        ],
+        "title": "KeetaChoiceSkuStatus",
+        "type": "object"
+      },
       "KeetaFinancePush": {
         "description": "A batch of in-page-fetched Keeta finance payloads, pushed in for ingest.\n\nThe bootstrap worker fetches the finance data in-page (where the portal's JS\nsigns the request), then hands the raw payloads here. Each is parsed by\n`keeta_provider.parse_finance` into channel-neutral statements and payouts\nand upserted. When the payload contains only download-task metadata (the\nactual figures live in PDF invoices), the parse returns empty lists and\nrecords a truncation note \u2014 the response still returns 200 with zero counts\nso the worker can surface the note.",
         "properties": {
@@ -47699,6 +47790,11 @@
             "title": "Id",
             "type": "string"
           },
+          "kind": {
+            "default": "keeta_shop_status",
+            "title": "Kind",
+            "type": "string"
+          },
           "shop_id": {
             "title": "Shop Id",
             "type": "string"
@@ -51085,6 +51181,17 @@
             }
           },
           {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "default": "keeta_shop_status",
+              "maxLength": 40,
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
             "in": "header",
             "name": "authorization",
             "required": false,
@@ -51141,6 +51248,17 @@
             "schema": {
               "maxLength": 20,
               "title": "Channel",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "default": "keeta_shop_status",
+              "maxLength": 40,
+              "title": "Kind",
               "type": "string"
             }
           },
@@ -51254,6 +51372,66 @@
           }
         },
         "summary": "Worker Command Result",
+        "tags": [
+          "Aggregators"
+        ]
+      }
+    },
+    "/api/v1/aggregators/worker/keeta-availability/plan": {
+      "post": {
+        "description": "Plan one Keeta shop's item + size availability against the worker's own\nfresh read of it (`portal_availability.plan_keeta_shop`), so the read and\nthe write happen in one browser run. Read-only here; the worker writes.",
+        "operationId": "worker_keeta_availability_plan_api_v1_aggregators_worker_keeta_availability_plan_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeetaAvailabilityPlanIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeetaAvailabilityPlanOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Worker Keeta Availability Plan",
         "tags": [
           "Aggregators"
         ]

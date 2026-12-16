@@ -825,6 +825,53 @@ class CareemClient(BaseAggregatorClient):
             },
         )
 
+    async def set_customization_option_statuses(
+        self,
+        session: LoadedSession,
+        company: str,
+        brand: str,
+        outlet: str,
+        group: dict[str, Any],
+        statuses: dict[str, str],
+    ) -> Any:
+        """Set the status ("ACTIVE"/"INACTIVE") of options in one customization
+        group — PUT `catalog-customization-groups/{id}` echoing the group's own
+        options (as `list_customization_groups(with_options=True)` returned them)
+        with only `status` changed for the ids in `statuses`.
+
+        NOT YET VERIFIED LIVE. The group PUT is verified for
+        `attributes.selection` only (`set_customization_group_selection`); that an
+        `options` array on the same PUT updates option status in place, rather
+        than being ignored or re-creating the options, is the assumption here.
+        `portal_availability` keeps this write dry-run until `careem:options` is
+        listed in `PORTAL_AVAILABILITY_LIVE_CHANNELS` — verify it on one size
+        first (and read the group back) before listing it."""
+        options = []
+        for o in group.get("options") or []:
+            if not isinstance(o, dict) or o.get("id") is None:
+                continue
+            row = {
+                k: o[k]
+                for k in (
+                    "id",
+                    "name",
+                    "nameLocalized",
+                    "price",
+                    "priority",
+                    "catalogId",
+                )
+                if k in o
+            }
+            row["status"] = statuses.get(str(o["id"]), o.get("status") or "ACTIVE")
+            options.append(row)
+        return await self.request_raw(
+            session,
+            "PUT",
+            f"{self._outlet_base(company, brand, outlet)}"
+            f"/catalog-customization-groups/{group['id']}",
+            json_body={"options": options},
+        )
+
     def _billing_accounts(self, outlets: list[dict[str, Any]]) -> list[dict[str, str]]:
         """The `billableId`/`billableType` list the billing endpoints expect —
         the company, the brand, and every merchant, deduped."""

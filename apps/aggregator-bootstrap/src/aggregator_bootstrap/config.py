@@ -126,6 +126,9 @@ class Settings(BaseSettings):
     #: Busy mode on Keeta (open/close a shop). One cold Chrome and one write per
     #: shop — well under a minute in practice; the budget only catches a wedge.
     WORKER_KEETA_SHOP_STATUS_TIMEOUT_SECONDS: int = 300
+    #: Keeta item availability: one read of each shop's spus + choice groups, an
+    #: API round-trip, and a handful of status writes.
+    WORKER_KEETA_ITEM_STATUS_TIMEOUT_SECONDS: int = 600
     #: How often the scheduler asks the API whether a busy-mode command is
     #: waiting. A cheap GET; short because a cashier is watching the chip.
     WORKER_COMMAND_POLL_SECONDS: int = 10

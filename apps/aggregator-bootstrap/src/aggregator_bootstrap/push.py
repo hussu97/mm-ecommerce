@@ -126,16 +126,26 @@ async def push_keeta_hours_result(outcomes: list[dict]) -> dict[str, Any]:
         return resp.json()
 
 
-async def commands_waiting(channel: str) -> int:
-    """GET how many busy-mode commands wait for this channel (the cheap poll)."""
+#: The API's worker-command kinds. A claim/poll names its kind; with none the
+#: API answers for busy mode only.
+KEETA_SHOP_STATUS = "keeta_shop_status"
+KEETA_ITEM_STATUS = "keeta_item_status"
+
+
+async def commands_waiting(channel: str, kind: str = KEETA_SHOP_STATUS) -> int:
+    """GET how many commands of `kind` wait for this channel (the cheap poll)."""
     url = f"{settings.AGGREGATOR_API_URL}/api/v1/aggregators/worker/commands/waiting"
     async with httpx.AsyncClient(timeout=10) as client:
-        resp = await client.get(url, params={"channel": channel}, headers=_headers())
+        resp = await client.get(
+            url, params={"channel": channel, "kind": kind}, headers=_headers()
+        )
         resp.raise_for_status()
         return int((resp.json() or {}).get("waiting") or 0)
 
 
-async def claim_commands(channel: str) -> list[dict[str, Any]]:
+async def claim_commands(
+    channel: str, kind: str = KEETA_SHOP_STATUS
+) -> list[dict[str, Any]]:
     """POST-claim the waiting commands: `[{id, shop_id, desired, dry_run, weekly}]`.
 
     Claimed at run time, not at poll time, so a command never sits claimed
@@ -143,9 +153,30 @@ async def claim_commands(channel: str) -> list[dict[str, Any]]:
     """
     url = f"{settings.AGGREGATOR_API_URL}/api/v1/aggregators/worker/commands/claim"
     async with httpx.AsyncClient(timeout=30) as client:
-        resp = await client.post(url, params={"channel": channel}, headers=_headers())
+        resp = await client.post(
+            url, params={"channel": channel, "kind": kind}, headers=_headers()
+        )
         resp.raise_for_status()
         return list((resp.json() or {}).get("commands") or [])
+
+
+async def plan_keeta_availability(
+    shop_id: str, spus: list[dict], choice_groups: list[dict]
+) -> dict[str, Any]:
+    """POST one Keeta shop's fresh read; the API answers with what to write to
+    make it match MM (`{dry_run, spu, choice_skus, summary, report}`)."""
+    url = (
+        f"{settings.AGGREGATOR_API_URL}/api/v1/aggregators/worker/"
+        "keeta-availability/plan"
+    )
+    async with httpx.AsyncClient(timeout=60) as client:
+        resp = await client.post(
+            url,
+            json={"shop_id": shop_id, "spus": spus, "choice_groups": choice_groups},
+            headers=_headers(),
+        )
+        resp.raise_for_status()
+        return resp.json() or {}
 
 
 async def push_command_result(

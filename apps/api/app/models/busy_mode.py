@@ -46,6 +46,7 @@ __all__ = [
     "BUSY_STATUSES",
     "BUSY_DESIRED",
     "WORKER_COMMAND_STATUSES",
+    "WORKER_COMMAND_DESIRED",
 ]
 
 BUSY_SOURCES: tuple[str, ...] = ("pos", "admin")
@@ -62,6 +63,10 @@ BUSY_STATUSES: tuple[str, ...] = (
     "unsupported",
 )
 WORKER_COMMAND_STATUSES: tuple[str, ...] = ("pending", "claimed", "done", "failed")
+#: What a worker command asks for: a busy-mode shop state, or `reconcile` — the
+#: Keeta item-availability run (`portal_availability`), whose plan the worker
+#: fetches against its own fresh read of the shop.
+WORKER_COMMAND_DESIRED: tuple[str, ...] = (*BUSY_DESIRED, "reconcile")
 
 
 def _in(values: tuple[str, ...]) -> str:
@@ -158,7 +163,7 @@ class AggregatorWorkerCommand(Base, UUIDMixin, TimestampMixin):
             name="ck_aggregator_worker_command_status",
         ),
         CheckConstraint(
-            f"desired IN ({_in(BUSY_DESIRED)})",
+            f"desired IN ({_in(WORKER_COMMAND_DESIRED)})",
             name="ck_aggregator_worker_command_desired",
         ),
         Index(

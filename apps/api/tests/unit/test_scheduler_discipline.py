@@ -65,6 +65,10 @@ _LOOP_BEATS = {
     "app.services.aggregators.busy_sync": ("run_forever", "busy_sync"),
     "app.services.grubops.grubops_reconcile": ("run_forever", "grubops_reconcile"),
     "app.services.grubops.grubops_orders": ("run_forever", "grubops_orders"),
+    "app.services.aggregators.portal_availability": (
+        "run_forever",
+        "portal_availability",
+    ),
     "app.services.inventory.auto_availability_service": (
         "run_forever",
         "auto_availability",

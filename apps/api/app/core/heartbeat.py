@@ -45,6 +45,7 @@ LOOP_NAMES = (
     "branch_hours_sync",
     "busy_sync",
     "grubops_reconcile",
+    "portal_availability",
     "grubops_orders",
     "aggregator_ingest",
     "payment_reconcile",

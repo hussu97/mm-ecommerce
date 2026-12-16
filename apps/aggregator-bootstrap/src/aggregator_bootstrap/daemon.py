@@ -53,6 +53,7 @@ _TIMEOUT_FIELDS: dict[JobKind, str] = {
     JobKind.DELIVEROO_MENU: "WORKER_DELIVEROO_MENU_TIMEOUT_SECONDS",
     JobKind.KEETA_HOURS: "WORKER_KEETA_HOURS_TIMEOUT_SECONDS",
     JobKind.KEETA_SHOP_STATUS: "WORKER_KEETA_SHOP_STATUS_TIMEOUT_SECONDS",
+    JobKind.KEETA_ITEM_STATUS: "WORKER_KEETA_ITEM_STATUS_TIMEOUT_SECONDS",
 }
 
 #: Channels the API remints itself over httpx (`policy.server_refreshable` —
@@ -195,6 +196,9 @@ async def _dispatch(job: Job) -> "reauth.ReloginOutcome | None":
     if job.kind is JobKind.KEETA_SHOP_STATUS:
         await _run_keeta_shop_status()
         return
+    if job.kind is JobKind.KEETA_ITEM_STATUS:
+        await _run_keeta_item_status()
+        return
     if job.kind is JobKind.KEETA_HOURS:
         # Persistent-profile in-page POST of `/api/scm/business-hour/update`.
         # One Chrome, torn down after — never a second browser beside finance/orders.
@@ -265,15 +269,55 @@ async def _run_keeta_shop_status() -> None:
         )
 
 
-async def _command_poll(queue: JobQueue) -> None:
-    """Enqueue a Keeta busy-mode job when the API says one is waiting."""
-    try:
-        waiting = await push.commands_waiting("keeta")
-    except Exception:  # noqa: BLE001 — a transient API blip must not kill the loop
-        logger.debug("daemon: command poll could not reach the API", exc_info=True)
+async def _run_keeta_item_status() -> None:
+    """Keeta item availability: claim the waiting reconcile commands, let the
+    API plan each shop against this run's read, write it, report each outcome
+    (the plan's text report rides along for the trail). One Chrome."""
+    commands = await push.claim_commands("keeta", kind=push.KEETA_ITEM_STATUS)
+    if not commands:
         return
-    if waiting and await queue.put(JobKind.KEETA_SHOP_STATUS, "keeta"):
-        logger.info("daemon: %s Keeta busy-mode command(s) — enqueued", waiting)
+    try:
+        results = await warm.reconcile_keeta_availability_in_page(commands)
+    except Exception as exc:  # noqa: BLE001 — report it, then let the guard see it
+        for command in commands:
+            await push.push_command_result(
+                str(command["id"]), ok=False, dry_run=True, error=str(exc)[:500]
+            )
+        raise
+    by_id = {str(r.get("id")): r for r in results}
+    for command in commands:
+        result = by_id.get(str(command["id"])) or {
+            "ok": False,
+            "error": "the Keeta page did not reconcile this shop",
+        }
+        await push.push_command_result(
+            str(command["id"]),
+            ok=bool(result.get("ok")),
+            dry_run=bool(result.get("dry_run", True)),
+            error=result.get("error"),
+            result={
+                k: result[k]
+                for k in ("planned", "applied", "report")
+                if result.get(k) is not None
+            }
+            or None,
+        )
+
+
+async def _command_poll(queue: JobQueue) -> None:
+    """Enqueue a Keeta busy-mode job, or an item-availability job, when the API
+    says one is waiting. Busy mode is polled first: a cashier is watching it."""
+    for kind, job, label in (
+        (push.KEETA_SHOP_STATUS, JobKind.KEETA_SHOP_STATUS, "busy-mode"),
+        (push.KEETA_ITEM_STATUS, JobKind.KEETA_ITEM_STATUS, "item-availability"),
+    ):
+        try:
+            waiting = await push.commands_waiting("keeta", kind=kind)
+        except Exception:  # noqa: BLE001 — a transient API blip must not kill the loop
+            logger.debug("daemon: command poll could not reach the API", exc_info=True)
+            return
+        if waiting and await queue.put(job, "keeta"):
+            logger.info("daemon: %s Keeta %s command(s) — enqueued", waiting, label)
 
 
 def _keeta_week_fingerprint(sched: dict[str, Any]) -> str:

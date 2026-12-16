@@ -27,8 +27,11 @@ from app.models.busy_mode import AggregatorWorkerCommand
 
 logger = logging.getLogger(__name__)
 
-#: The one command kind today: open or close a Keeta shop for busy mode.
+#: Open or close a Keeta shop for busy mode.
 KEETA_SHOP_STATUS = "keeta_shop_status"
+#: Reconcile a Keeta shop's item + size availability with MM
+#: (`portal_availability`); `desired` is always `reconcile`.
+KEETA_ITEM_STATUS = "keeta_item_status"
 
 #: A claim older than this is presumed lost (the worker died or a deploy stopped
 #: it mid-run) and the command is handed out again. Longer than the worker's own
@@ -74,12 +77,17 @@ async def queue(
     await db.flush()
 
 
-async def waiting(db: AsyncSession, *, channel: str) -> int:
+async def waiting(
+    db: AsyncSession, *, channel: str, kind: str = KEETA_SHOP_STATUS
+) -> int:
     """How many commands the worker should run — pending, or a lost claim.
 
     The worker's cheap poll: it only enqueues a browser job when this is
     non-zero, and the job claims at run time, so a command never sits
     `claimed` behind a long job and times out before it is even started.
+
+    Per `kind`, defaulting to busy mode's: a worker that predates a kind never
+    sees it, so it can never run an item reconcile as a shop open/close.
     """
     now = utcnow()
     return int(
@@ -87,6 +95,7 @@ async def waiting(db: AsyncSession, *, channel: str) -> int:
             await db.execute(
                 select(func.count()).where(
                     AggregatorWorkerCommand.channel == channel,
+                    AggregatorWorkerCommand.kind == kind,
                     or_(
                         AggregatorWorkerCommand.status == "pending",
                         (AggregatorWorkerCommand.status == "claimed")
@@ -98,8 +107,11 @@ async def waiting(db: AsyncSession, *, channel: str) -> int:
     )
 
 
-async def claim(db: AsyncSession, *, channel: str) -> list[AggregatorWorkerCommand]:
-    """Hand the worker every pending command, plus any lost claim, and mark them."""
+async def claim(
+    db: AsyncSession, *, channel: str, kind: str = KEETA_SHOP_STATUS
+) -> list[AggregatorWorkerCommand]:
+    """Hand the worker every pending command of `kind`, plus any lost claim, and
+    mark them. Per kind for the reason `waiting` gives."""
     now = utcnow()
     rows = (
         (
@@ -107,6 +119,7 @@ async def claim(db: AsyncSession, *, channel: str) -> list[AggregatorWorkerComma
                 select(AggregatorWorkerCommand)
                 .where(
                     AggregatorWorkerCommand.channel == channel,
+                    AggregatorWorkerCommand.kind == kind,
                     or_(
                         AggregatorWorkerCommand.status == "pending",
                         (AggregatorWorkerCommand.status == "claimed")
@@ -209,6 +222,7 @@ async def supersede_open(
 
 __all__ = [
     "CLAIM_TIMEOUT",
+    "KEETA_ITEM_STATUS",
     "KEETA_SHOP_STATUS",
     "claim",
     "complete",
