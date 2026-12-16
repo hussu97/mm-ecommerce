@@ -487,8 +487,8 @@ class Settings(BaseSettings):
     PORTAL_AVAILABILITY_RECONCILE_ENABLED: bool = False
     #: Comma-separated channels allowed to WRITE (`careem,noon,keeta`). Empty =
     #: dry run everywhere, which is how it ships. Careem *options* (sizes) take
-    #: their own token, `careem:options`, because that write has not yet been
-    #: verified against a live outlet.
+    #: their own token, `careem:options` (a separate write, verified live
+    #: 2026-12-16), so they can be held back on their own.
     PORTAL_AVAILABILITY_LIVE_CHANNELS: str = ""
     #: `both` pushes MM's answer either way; `off_only` only ever takes things
     #: off sale, for while a branch's MM availability is not yet trusted to put

@@ -839,13 +839,12 @@ class CareemClient(BaseAggregatorClient):
         options (as `list_customization_groups(with_options=True)` returned them)
         with only `status` changed for the ids in `statuses`.
 
-        NOT YET VERIFIED LIVE. The group PUT is verified for
-        `attributes.selection` only (`set_customization_group_selection`); that an
-        `options` array on the same PUT updates option status in place, rather
-        than being ignored or re-creating the options, is the assumption here.
-        `portal_availability` keeps this write dry-run until `careem:options` is
-        listed in `PORTAL_AVAILABILITY_LIVE_CHANNELS` — verify it on one size
-        first (and read the group back) before listing it."""
+        VERIFIED LIVE 2026-12-16 on DSO (Lindor Brownies "6 Pieces", group
+        1282104244): the PUT answers 200, the option's status changes in place,
+        and a read-back shows every option's id, name and price and the group's
+        name, status and `attributes.selection` unchanged — only `updatedAt`
+        moves. `portal_availability` still gates it behind its own
+        `careem:options` token in `PORTAL_AVAILABILITY_LIVE_CHANNELS`."""
         options = []
         for o in group.get("options") or []:
             if not isinstance(o, dict) or o.get("id") is None:

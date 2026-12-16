@@ -89,7 +89,7 @@ DELIVEROO = "deliveroo"
 
 #: The channels this loop plans for. Talabat is not on DSO.
 CHANNELS = (CAREEM, NOON, KEETA, DELIVEROO)
-#: The `LIVE_CHANNELS` token that lets the (unverified) Careem size write go.
+#: The `LIVE_CHANNELS` token that lets the Careem size write go (its own gate).
 CAREEM_OPTIONS_TOKEN = "careem:options"
 
 PRODUCT = "product"

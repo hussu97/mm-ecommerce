@@ -1250,7 +1250,7 @@ it here and redeploying.
 | `GRUBOPS_TIMEOUT_SECONDS` | `8` | |
 | `GRUBOPS_RECONCILE_TICK_SECONDS` | `120` | How often the loop recomputes and pushes differences |
 | `PORTAL_AVAILABILITY_RECONCILE_ENABLED` | `false` | Runs the direct-portal availability loop for non-Foodics branches (DSO): reads Careem / noon / Keeta each tick and logs the plan against MM's availability. Writes nothing on its own |
-| `PORTAL_AVAILABILITY_LIVE_CHANNELS` | *(empty)* | Comma list of channels allowed to write (`careem,noon,keeta`; add `careem:options` for Careem sizes once verified). Empty = dry run |
+| `PORTAL_AVAILABILITY_LIVE_CHANNELS` | *(empty)* | Comma list of channels allowed to write (`careem,noon,keeta`; add `careem:options` for Careem sizes (verified live 2026-12-16)). Empty = dry run |
 | `PORTAL_AVAILABILITY_DIRECTION` | `both` | `off_only` takes things off sale but never puts them back on |
 | `PORTAL_AVAILABILITY_RECONCILE_TICK_SECONDS` | `600` | How often the loop reads the portals (Careem has no bulk read) |
 | `GRUBOPS_ORDERS_ENABLED` | `false` | Aggregator order ingest kill switch. Off until watched once in prod |
