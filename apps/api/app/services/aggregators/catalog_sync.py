@@ -60,7 +60,7 @@ from app.models.catalog_sync import (
     AggregatorMenuSnapshot,
 )
 from app.models.external_item_map import METHOD_EXACT, METHOD_FUZZY, ExternalItemMap
-from app.models.menu import MenuGroup
+from app.models.menu import MenuGroup, MenuGroupProduct
 from app.models.modifier import Modifier, ProductModifier
 from app.models.product import Product
 from app.services import branch_hours_service
@@ -1236,6 +1236,25 @@ async def _foodics_marketplace_parity(
             )
         await fp.provider.ensure_grubtech_subgroup(subgroup_id)
         await fp.provider.ensure_product_in_group(foodics_id, subgroup_id)
+        # A category MOVE in MM (Cookies → Christmas) must also take the product
+        # out of its old Grubtech subgroup, or it sits in both categories on every
+        # Foodics-fed marketplace. Only after the add above succeeded (a failed
+        # add raises first, so the item is never left in no category), and only
+        # subgroups that are (a) live children of the Grubtech group and (b) the
+        # reference of an MM integrator category that does NOT hold the product.
+        # Subgroups MM does not manage ("New In") and every non-Grubtech Foodics
+        # group are never touched — nor is the Foodics *category*, which is the
+        # Foodics POS layout, not the marketplace one.
+        managed, holding = await _integrator_subgroup_refs(db, product.id)
+        stale = managed - holding - {subgroup_id}
+        if stale:
+            stale &= set(await fp.provider._grubtech_subgroup_ids())  # noqa: SLF001
+        if stale:
+            removed = await fp.provider.remove_product_from_groups(
+                foodics_id, sorted(stale)
+            )
+            if removed:
+                out["subgroup_removed"] = removed
         return subgroup_id
 
     async def _branches() -> dict[str, bool]:
@@ -1263,6 +1282,42 @@ async def _foodics_marketplace_parity(
     await step("subgroup", _subgroup())
     await step("branches", _branches())
     return out
+
+
+async def _integrator_subgroup_refs(
+    db: AsyncSession, product_id: Any
+) -> tuple[set[str], set[str]]:
+    """The Grubtech subgroup ids MM manages, and the ones that should hold this
+    product.
+
+    *Managed* is the `reference` of every (non-deleted) L1 category of the
+    integrator menu — active or not, so a product moved out of a category that
+    was later switched off still leaves it. *Holding* is the references of the
+    active L1 categories the product is in (normally one). The difference is the
+    subgroups a category move must take the product out of."""
+    root = await menu_group_service.integrator_root(db)
+    if root is None:
+        return set(), set()
+    rows = (
+        await db.execute(
+            select(
+                MenuGroup.reference, MenuGroup.is_active, MenuGroupProduct.product_id
+            )
+            .outerjoin(
+                MenuGroupProduct,
+                (MenuGroupProduct.group_id == MenuGroup.id)
+                & (MenuGroupProduct.product_id == product_id),
+            )
+            .where(
+                MenuGroup.parent_id == root.id,
+                MenuGroup.deleted_at.is_(None),
+                MenuGroup.reference.isnot(None),
+            )
+        )
+    ).all()
+    managed = {str(ref) for ref, _active, _pid in rows if ref}
+    holding = {str(ref) for ref, active, pid in rows if ref and active and pid}
+    return managed, holding
 
 
 async def _foodics_copy_modifiers(
@@ -1415,6 +1470,48 @@ async def _deliveroo_branch_drn(db: AsyncSession) -> str | None:
     return None
 
 
+async def _integrator_l1_name(db: AsyncSession, product_id: Any) -> str | None:
+    """The marketplace category name — the product's integrator L1 group."""
+    l1 = await menu_group_service.integrator_l1_group_for_product(db, product_id)
+    return l1.name if l1 is not None else None
+
+
+def _noon_category_move(
+    details: dict[str, Any], item: dict[str, Any], category_name: str | None
+) -> dict[str, Any] | None:
+    """Pure: where a noon item must move so its category is MM's, or None.
+
+    None when the item is already in the category named `category_name` (or MM
+    names none). A category missing from the menu is reported with no
+    `to_code` — the item is left where it is rather than guessed elsewhere;
+    the category has to be created on the noon portal first."""
+    if not category_name:
+        return None
+    cats = (details.get("data") or {}).get("categories") or []
+    want = next(
+        (c for c in cats if _norm(c.get("nameEn")) == _norm(category_name)), None
+    )
+    current = str(item.get("categoryCode") or "") or None
+    if want is not None and str(want.get("categoryCode")) == current:
+        return None
+    if want is None:
+        # Already where MM says? A name match on the current category settles it.
+        cur = next((c for c in cats if str(c.get("categoryCode")) == current), None)
+        if cur is not None and _norm(cur.get("nameEn")) == _norm(category_name):
+            return None
+        return {
+            "from_code": current,
+            "to_code": None,
+            "warning": f"no noon category named {category_name!r} — create it on "
+            f"the noon portal, then re-sync",
+        }
+    return {
+        "from_code": current,
+        "to_code": str(want.get("categoryCode")),
+        "to": category_name,
+    }
+
+
 async def enrich_existing_item(
     db: AsyncSession, *, product_id: Any, target: str, dry_run: bool = True
 ) -> dict[str, Any]:
@@ -1514,6 +1611,21 @@ async def enrich_existing_item(
         from app.services.aggregators.menu_readers import _careem_ids
         from app.services.providers import careem_provider as cp
 
+        # Careem cannot re-categorise a product (a PUT of `categories` is a 400
+        # "categories can not be updated"), so a category move in MM is a
+        # re-create in the new category — which also pushes text, image, price
+        # and sizes — and the old item retired. Nothing more to enrich after it.
+        move = await _careem_category_move(db, product, branch.id, ref)
+        if move is not None:
+            out["category_move"] = move
+            if move.get("careem_id"):
+                out["careem_id"] = move["careem_id"]
+                out["fields"] = {"action": "moved"}
+                out["note"] = (
+                    "Careem item re-created in its new category (name/desc/image/"
+                    "sizes) and the old item deleted + unmapped."
+                )
+                return out
         company, brand, outlet = await _careem_ids(db, branch.id)
         session = await session_store.load(db, "careem")
         await cp.provider.update_product(
@@ -1576,6 +1688,14 @@ async def enrich_existing_item(
         out["noon_item_code"] = item.get("itemCode") if item else None
         if item is None:
             raise BadRequestError(f"{product.name!r} not found on the noon menu.")
+        # The item's category follows the integrator L1 group: a product moved in
+        # MM (Cookies → Christmas) carries the new `categoryCode` on the same
+        # item/edit, resolved by the group's name on this (MM-managed) menu.
+        category_move = _noon_category_move(
+            details, item, await _integrator_l1_name(db, product.id)
+        )
+        if category_move:
+            out["category_move"] = category_move
         if dry_run:
             out["note"] = "Dry run — noon item/edit (name_ar + desc EN/AR)."
             return out
@@ -1621,6 +1741,7 @@ async def enrich_existing_item(
             description_ar=i18n["description_ar"],
             price=aggregator_pricing.product_price(product),
             image=noon_image_path,
+            category_code=(category_move or {}).get("to_code"),
             publish=False,
         )
         out["fields"] = {
@@ -1629,6 +1750,8 @@ async def enrich_existing_item(
             "price": "staged",
             "image": image_status,
         }
+        if category_move and category_move.get("to_code"):
+            out["fields"]["category"] = "staged (moved)"
         out["note"] = (
             "Noon name/desc/price/image staged on the draft menu — approve in the "
             "noon console (noon won't auto-publish these)."
@@ -1901,7 +2024,15 @@ async def sync_product(
     driven per channel here. deliveroo (DSO) goes through the self-serve draft upsert
     (staged, not published); keeta (Karama/DSO) still needs the VM worker (mtgsig +
     Venus) and is reported, never silently dropped. Per-system isolated; gated by
-    `CATALOG_SYNC_ENABLED`."""
+    `CATALOG_SYNC_ENABLED`.
+
+    A change of the product's integrator L1 group (its marketplace category) is a
+    MOVE everywhere, not an add: Foodics takes it out of its old Grubtech subgroup
+    (never touching the Foodics category, the POS layout); Careem re-creates it
+    in the new category and deletes + unmaps the old item (its PUT cannot change
+    categories); noon's item edit carries the new `categoryCode` (staged); the
+    deliveroo draft unlinks it from the old category; keeta's handoff lists the
+    worker's delete + re-create steps."""
     _ensure_write_enabled()
     product = (
         await db.execute(
@@ -2000,13 +2131,157 @@ async def sync_product(
     # (mtgsig create + Venus updateSpuPicture) — not an httpx target. deliveroo is
     # now handled in the loop above via the self-serve draft upsert.
     results["keeta"] = (
-        {
-            "handoff": "VM worker: aggregator-bootstrap create-keeta-item + set-keeta-image"
-        }
+        await _keeta_handoff(db, product_id=product_id, sku=sku, l1_name=l1.name)
         if _outlets_for("keeta", branches, scope)
         else {"skipped": "not sold at a non-Foodics keeta outlet"}
     )
     return results
+
+
+_KEETA_HANDOFF = "VM worker: aggregator-bootstrap create-keeta-item + set-keeta-image"
+
+
+async def _keeta_handoff(
+    db: AsyncSession, *, product_id: Any, sku: str | None, l1_name: str
+) -> dict[str, Any]:
+    """What the VM worker must do on the non-Foodics keeta shop (DSO).
+
+    Keeta writes are mtgsig-signed and run in the worker's browser, so this only
+    says what is needed. When the worker's last menu read of that shop has the
+    item in a category other than its MM integrator category, the answer is a
+    MOVE: `saveSpu` is create-only and cannot re-categorise, so the item is
+    deleted and re-created in the new category, put back off-shelf if it was
+    off-shelf (the create comes back on-shelf), and given its image again. Never
+    raises — a failed check is reported with the plain handoff."""
+    out: dict[str, Any] = {"handoff": _KEETA_HANDOFF}
+    try:
+        product = (
+            await db.execute(select(Product).where(Product.id == product_id))
+        ).scalar_one()
+        branch_id = await _non_foodics_branch_id(db, "keeta")
+        if branch_id is None:
+            return out
+        branch_ref = (
+            await db.execute(select(Branch.reference).where(Branch.id == branch_id))
+        ).scalar_one_or_none()
+        shop_id = await menu_readers._keeta_outlet_id(db, branch_id)  # noqa: SLF001
+        snap = (
+            await db.execute(
+                select(AggregatorMenuSnapshot)
+                .where(
+                    AggregatorMenuSnapshot.target == "keeta",
+                    AggregatorMenuSnapshot.kind == SNAPSHOT_MENU,
+                )
+                .order_by(AggregatorMenuSnapshot.fetched_at.desc().nullslast())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        raw = snap.raw if snap is not None else None
+        move = keeta_category_move(
+            raw,
+            shop_id=str(shop_id),
+            product_name=product.name,
+            sku=sku,
+            category_name=l1_name,
+            branch_ref=branch_ref,
+            image_url=_product_i18n(product)["image_url"],
+        )
+    except Exception as exc:  # noqa: BLE001 — a handoff note must not fail the sync
+        logger.warning("keeta move check for %s: %s", product_id, exc)
+        out["category_check"] = f"error: {str(exc)[:200]}"
+        return out
+    if move is None:
+        return out
+    if "unchecked" in move:
+        out["category_check"] = move["unchecked"]
+        return out
+    return {
+        "handoff": "VM worker: MOVE the keeta item to its new category "
+        "(delete + re-create; saveSpu cannot re-categorise)",
+        "move": move,
+    }
+
+
+def keeta_category_move(
+    raw: Any,
+    *,
+    shop_id: str,
+    product_name: str,
+    sku: str | None,
+    category_name: str,
+    branch_ref: str | None,
+    image_url: str | None,
+) -> dict[str, Any] | None:
+    """Pure: the worker steps that move one keeta item to `category_name`.
+
+    `raw` is the worker's menu push (`{shopId, categories, spus}`). None when the
+    item is already in that category or not on the shop yet (the plain create
+    handoff covers that); `{"unchecked": why}` when `raw` is not a read of
+    `shop_id` — the worker stores one shop's read, so another shop's says nothing
+    about this one."""
+    if not isinstance(raw, dict) or str(raw.get("shopId") or "") != shop_id:
+        return {
+            "unchecked": f"no keeta menu read of shop {shop_id}; check its "
+            f"category is {category_name!r} by hand"
+        }
+    cats = {
+        str(c.get("id")): c.get("name") or ""
+        for c in raw.get("categories") or []
+        if isinstance(c, dict) and c.get("id") is not None
+    }
+    spu = next(
+        (
+            s
+            for s in raw.get("spus") or raw.get("spuList") or []
+            if isinstance(s, dict) and _norm(s.get("name")) == _norm(product_name)
+        ),
+        None,
+    )
+    if spu is None:
+        return None
+    cat_ids = [str(c) for c in spu.get("shopCategoryIdList") or []]
+    current = [cats.get(c, "") for c in cat_ids]
+    if any(_norm(n) == _norm(category_name) for n in current):
+        return None
+    target_id = next(
+        (cid for cid, n in cats.items() if _norm(n) == _norm(category_name)), None
+    )
+    spu_id = str(spu.get("id"))
+    off_shelf = spu.get("status") != 1
+    item_json = f"/tmp/{sku or 'item'}.keeta.json"
+    steps = [
+        f"aggregator-bootstrap delete-keeta-item --shop-id {shop_id} --spu-id {spu_id}",
+        f"(api) python -m scripts.keeta_item_payload --sku {sku} "
+        f"--branch {branch_ref or '<branch>'} > {item_json}",
+        f"aggregator-bootstrap create-keeta-sized-item --shop-id {shop_id} "
+        f"--category-id {target_id or '<create the category first>'} "
+        f"--item-json {item_json} --backend-category-id 6669",
+    ]
+    if off_shelf:
+        steps.append(
+            f"aggregator-bootstrap set-keeta-item-status --shop-id {shop_id} "
+            f"--spu-id <new spuId> --unavailable"
+        )
+    if image_url:
+        steps.append(
+            f"aggregator-bootstrap set-keeta-image --shop-id {shop_id} "
+            f"--spu-id <new spuId> --image-url {image_url}"
+        )
+    move: dict[str, Any] = {
+        "shop_id": shop_id,
+        "spu_id": spu_id,
+        "from": current[0] if current else None,
+        "to": category_name,
+        "to_category_id": target_id,
+        "off_shelf": off_shelf,
+        "steps": steps,
+    }
+    if target_id is None:
+        move["warning"] = (
+            f"no keeta category named {category_name!r} on shop {shop_id} — "
+            f"create it in the Menu Manager first"
+        )
+    return move
 
 
 async def enqueue_product_sync(
@@ -2256,6 +2531,135 @@ async def _create_on_careem(
         "Created on Careem (INACTIVE), enriched (name/desc/image) and mapped."
     )
     return plan
+
+
+async def _careem_category_move(
+    db: AsyncSession, product: Product, branch_id: Any, careem_id: str
+) -> dict[str, Any] | None:
+    """Move a mapped Careem product to its MM integrator category, if it moved.
+
+    None when it is already there (or MM gives it no category). Otherwise the
+    product is found in its current category, re-created in the new one through
+    `_create_on_careem` (which maps the new id and attaches text, image and
+    sizes), the new item takes the old one's ACTIVE/INACTIVE status, and only
+    then is the old item deleted and its id-keyed `external_item_map` row
+    dropped. A failed create raises before anything is deleted, so the item is
+    never lost. An item not found in any category, or a category missing on
+    the outlet, is reported and left alone."""
+    from app.services.aggregators import session_store
+    from app.services.aggregators.menu_readers import _careem_ids
+    from app.services.providers import careem_provider as cp
+    from app.services.providers.aggregator_base import AggregatorUnavailableError
+
+    cat_name = await _integrator_l1_name(db, product.id)
+    if not cat_name:
+        return None
+    company, brand, outlet = await _careem_ids(db, branch_id)
+    session = await session_store.load(db, "careem")
+    catalogs = await cp.provider.list_catalogs(session, company, brand, outlet)
+    catalog_list = (
+        catalogs if isinstance(catalogs, list) else (catalogs or {}).get("data", [])
+    )
+    if not catalog_list:
+        raise BadRequestError("careem returned no catalog for this outlet.")
+    categories = await cp.provider.list_categories(
+        session, company, brand, outlet, str(catalog_list[0]["id"])
+    )
+    cat_rows = (
+        categories
+        if isinstance(categories, list)
+        else (categories.get("subCategories") or [])
+    )
+    target = next(
+        (c for c in cat_rows if _norm(c.get("name")) == _norm(cat_name)), None
+    )
+
+    async def _find(cat: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            payload = await cp.provider.list_catalog_products(
+                session, company, brand, outlet, str(cat.get("id"))
+            )
+        except AggregatorUnavailableError:
+            # A parent/promo category can 404 on catalog-products (see the reader).
+            return None
+        plist = payload.get("products") if isinstance(payload, dict) else payload
+        return next(
+            (p for p in plist or [] if str(p.get("id")) == str(careem_id)), None
+        )
+
+    if target is not None and await _find(target) is not None:
+        return None
+    current = old = None
+    for cat in cat_rows:
+        if cat is target:
+            continue
+        old = await _find(cat)
+        if old is not None:
+            current = cat
+            break
+    if current is None:
+        return {
+            "warning": f"careem item {careem_id} not found in any category; not moved"
+        }
+    move: dict[str, Any] = {"from": current.get("name"), "to": cat_name}
+    if target is None:
+        move["warning"] = (
+            f"No Careem category matching {cat_name!r} on this outlet — create it "
+            f"on the portal, then re-sync; not moved"
+        )
+        return move
+    created = await _create_on_careem(db, product, branch_id, False, cat_name)
+    new_id = created.get("careem_id")
+    if not new_id:
+        raise BadRequestError(
+            "careem re-create in the new category returned no id; the old item "
+            "was left in place"
+        )
+    # From here the new item exists and is mapped, so nothing may raise: a
+    # raise would roll the new mapping back and the next sync would re-create
+    # the item AGAIN. Failures are reported for a human instead.
+    if str(old.get("status") or "").upper() == "ACTIVE":
+        # The create is INACTIVE by design (a new item waits for review); a
+        # moved item is not new — keep it on sale as it was.
+        try:
+            await cp.provider.update_product(
+                session, company, brand, outlet, new_id, status="ACTIVE"
+            )
+        except Exception as exc:  # noqa: BLE001 — see above
+            logger.warning("careem move: activate %s failed: %s", new_id, exc)
+            move["activate_error"] = str(exc)[:300]
+    try:
+        await cp.provider.delete_product(session, company, brand, outlet, careem_id)
+    except Exception as exc:  # noqa: BLE001 — see above
+        logger.warning("careem move: delete old %s failed: %s", careem_id, exc)
+        move["delete_error"] = (
+            f"old item {careem_id} still in {current.get('name')!r} — delete it "
+            f"on the portal: {str(exc)[:200]}"
+        )
+    # The old id stops resolving either way: the product is the new item now.
+    await _drop_product_map(db, system="careem", external_ref=str(careem_id))
+    move.update(careem_id=new_id, old_careem_id=str(careem_id), create=created)
+    return move
+
+
+async def _drop_product_map(
+    db: AsyncSession, *, system: str, external_ref: str
+) -> None:
+    """Delete the product map row keyed by one external id — an item that no
+    longer exists on the channel must not keep resolving to the product."""
+    from sqlalchemy import delete
+
+    from app.services.catalog.external_item_map_service import normalize_ref
+
+    await db.execute(
+        delete(ExternalItemMap).where(
+            ExternalItemMap.system == system,
+            ExternalItemMap.external_ref
+            == (normalize_ref(external_ref) or external_ref),
+            ExternalItemMap.mm_kind == catalog_mapping.KIND_PRODUCT,
+        )
+    )
+    await db.flush()
 
 
 async def careem_attach_groups(
