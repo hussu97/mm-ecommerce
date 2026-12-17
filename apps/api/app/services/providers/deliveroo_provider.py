@@ -889,12 +889,36 @@ class DeliverooClient(BaseAggregatorClient):
         if modifier_groups:
             modifiers_status = _upsert_size_modifiers(menu, target, modifier_groups)
 
+        # No sellable size → off the menu. The draft has no availability field we
+        # can write, so a sold-out size is left off its group; when that empties a
+        # required group the item would be left with no group at price 0 — AED 0
+        # once published (FG0151 on the DSO draft, 2026-12-17). Such an item is
+        # kept out of every category (deliveroo drops an item no category lists),
+        # and a later sync with a size back in stock links it again below.
+        # `modifier_groups is not None` = the caller described the item's groups,
+        # so a 0 price with no size to pick is known to be wrong, not just unset.
+        dropped = _drop_empty_required_groups(menu, target)
+        unsellable = _unsellable_reason(
+            menu, target, dropped=dropped, check_price=modifier_groups is not None
+        )
+        category_status = "n/a (existing item)"
+        if unsellable:
+            unlinked = _unlink_items(menu, {target["id"]})
+            if is_new:
+                # Never created: take back the item and the groups minted for it.
+                for mid in list(target.get("modifier_ids") or []):
+                    _detach_modifier(menu, target, mid)
+                items.remove(target)
+            category_status = (
+                f"unlinked: {unsellable}" if unlinked else f"not linked: {unsellable}"
+            )
+            category_name = None  # nothing below may link it
+
         # Link the item into its category, adapting to the draft's own link shape.
         # A new item is linked; an existing item already in its category is left
         # alone; an existing item that sits only in OTHER categories has been moved
         # in MM (its integrator L1 group changed), so it is unlinked from those and
         # linked into the new one — the move a whole-draft PATCH carries.
-        category_status = "n/a (existing item)"
         moving = False
         moved_from: list[str] = []
 
@@ -942,14 +966,6 @@ class DeliverooClient(BaseAggregatorClient):
                 )
             else:
                 _unlink_items(menu, {target["id"]})
-                for c in cats:
-                    if isinstance(c.get("items"), list):
-                        c["items"] = [
-                            x
-                            for x in c["items"]
-                            if (x.get("id") if isinstance(x, dict) else x)
-                            != target["id"]
-                        ]
                 moving, linked = True, False
         if category_name and not linked:
             if cat is None and cats and isinstance(cats[0].get("item_ids"), list):
@@ -1004,11 +1020,19 @@ class DeliverooClient(BaseAggregatorClient):
             await self.selfserve_publish_draft(session, str(draft_id))
             published = True
         return {
-            "action": "create" if is_new else "update",
+            "action": (
+                "skipped (no sellable size)"
+                if is_new and unsellable
+                else "create"
+                if is_new
+                else "update"
+            ),
             "item_id": target["id"],
             "price": price_status,
             "category": category_status,
             "category_moved": moving,
+            "sellable": unsellable is None,
+            "unsellable_reason": unsellable,
             "published": published,
             "patch_ok": bool(patched) or patched is None,
             "modifiers": modifiers_status,
@@ -2252,9 +2276,11 @@ def _upsert_size_modifiers(
 
     `groups` = `[{name, name_ar, min, max, options:[{name, name_ar, price,
     sold_out}]}]` (`portal_options.groups_to_json`). A sold-out option is left
-    OFF the group: the self-serve draft has no per-choice availability field we
-    have seen written (`availability` is null on every item), so listing it would
-    make it orderable.
+    OFF the group (and taken off a group an earlier sync listed it on): the
+    self-serve draft has no per-choice availability field we have seen written
+    (`availability` is null on every item), so listing it would make it
+    orderable. A required group this leaves with no option is the caller's to
+    handle — `selfserve_upsert_item` drops it and keeps the item off the menu.
     """
     items: list[dict[str, Any]] = menu.setdefault("items", [])
     mods: list[dict[str, Any]] = menu.setdefault("modifiers", [])
@@ -2295,6 +2321,16 @@ def _upsert_size_modifiers(
         for o in g.get("options") or []:
             if o.get("sold_out"):
                 omitted.append(o["name"])
+                # A size listed by an earlier sync that has since gone out comes
+                # off the group too — "left off" must hold on update, not only on
+                # create. Its price override stays for when it is back.
+                out_ids = {
+                    i.get("id")
+                    for i in items
+                    if i.get("type") == "CHOICE"
+                    and _loc_en(i.get("name")) == _loc_en(o["name"])
+                }
+                mod["item_ids"] = [x for x in mod["item_ids"] if x not in out_ids]
                 continue
             choice = next(
                 (
@@ -2359,13 +2395,92 @@ def _upsert_size_modifiers(
     return report
 
 
+def _is_required(mod: dict[str, Any]) -> bool:
+    return int(mod.get("min_selection") or 0) >= 1
+
+
+def _detach_modifier(menu: dict[str, Any], item: dict[str, Any], mod_id: str) -> None:
+    """Pure: take group `mod_id` off `item`; when no other item still uses it,
+    delete the group and every CHOICE price override that points at it."""
+    item["modifier_ids"] = [m for m in item.get("modifier_ids") or [] if m != mod_id]
+    if any(mod_id in (i.get("modifier_ids") or []) for i in menu.get("items") or []):
+        return
+    menu["modifiers"] = [
+        m for m in menu.get("modifiers") or [] if m.get("id") != mod_id
+    ]
+    for i in menu.get("items") or []:
+        pi = i.get("price_info")
+        if isinstance(pi, dict) and isinstance(pi.get("overrides"), list):
+            pi["overrides"] = [
+                ov
+                for ov in pi["overrides"]
+                if not (ov.get("type") == "MODIFIER" and ov.get("id") == mod_id)
+            ]
+
+
+def _drop_empty_required_groups(
+    menu: dict[str, Any], item: dict[str, Any]
+) -> list[str]:
+    """Pure: detach every required group of `item` that has no option left, and
+    return their names. A required group with zero options can never be
+    satisfied, so it is never left on an item (and never left in the draft)."""
+    by_id = {m.get("id"): m for m in menu.get("modifiers") or []}
+    dropped: list[str] = []
+    for mid in list(item.get("modifier_ids") or []):
+        mod = by_id.get(mid)
+        if mod is not None and _is_required(mod) and not mod.get("item_ids"):
+            name = mod.get("name")
+            dropped.append(
+                str((name.get("en") if isinstance(name, dict) else name) or mid)
+            )
+            _detach_modifier(menu, item, mid)
+    return dropped
+
+
+def _unsellable_reason(
+    menu: dict[str, Any],
+    item: dict[str, Any],
+    *,
+    dropped: list[str],
+    check_price: bool,
+) -> str | None:
+    """Pure: why `item` cannot be put on the menu, or None when it can.
+
+    Unsellable when a required group lost every option (`dropped`, from
+    `_drop_empty_required_groups`), or — with `check_price`, i.e. the caller
+    described the item's groups — when it is priced 0 and has no required group
+    left to price it: listed, it would sell for AED 0."""
+    if dropped:
+        return f"no sellable option in required group(s) {', '.join(dropped)}"
+    if not check_price:
+        return None
+    if (item.get("price_info") or {}).get("price"):
+        return None
+    by_id = {m.get("id"): m for m in menu.get("modifiers") or []}
+    priced_by_group = any(
+        _is_required(m) and m.get("item_ids")
+        for m in (by_id.get(mid) for mid in item.get("modifier_ids") or [])
+        if m is not None
+    )
+    return None if priced_by_group else "priced 0 with no size to choose"
+
+
+def _link_id(x: Any) -> Any:
+    """A category's `items` entry is an id string or an `{id}` object."""
+    return x.get("id") if isinstance(x, dict) else x
+
+
 def _unlink_items(menu: dict[str, Any], item_ids: set[str]) -> list[str]:
-    """Pure: drop `item_ids` from every category's `item_ids`; return those removed."""
+    """Pure: drop `item_ids` from every category — its `item_ids`, or its
+    `items` (id strings or `{id}` objects) — and return those removed."""
     removed: list[str] = []
     for cat in menu.get("categories") or []:
         ids = cat.get("item_ids")
         if isinstance(ids, list):
-            keep = [i for i in ids if i not in item_ids]
             removed.extend(i for i in ids if i in item_ids)
-            cat["item_ids"] = keep
+            cat["item_ids"] = [i for i in ids if i not in item_ids]
+        links = cat.get("items")
+        if isinstance(links, list):
+            removed.extend(_link_id(x) for x in links if _link_id(x) in item_ids)
+            cat["items"] = [x for x in links if _link_id(x) not in item_ids]
     return sorted(set(removed))

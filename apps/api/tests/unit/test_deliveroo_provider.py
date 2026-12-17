@@ -1162,3 +1162,81 @@ async def test_selfserve_upsert_creates_a_missing_category_holding_the_item():
     new = next(c for c in cats if c["name"]["en"] == "Christmas")
     assert new["name"]["ar"] == "عيد الميلاد" and new["item_ids"] == ["itm-1"]
     assert cats[0]["item_ids"] == []  # Mix Boxes untouched
+
+
+def _size_groups(*sold_out: str):
+    return [
+        {
+            "name": "Your Choice of Size",
+            "name_ar": "اختيارك للحجم",
+            "min": 1,
+            "max": 1,
+            "options": [
+                {"name": n, "name_ar": n, "price": p, "sold_out": n in sold_out}
+                for n, p in (("Small", "45"), ("Large", "75"))
+            ],
+        }
+    ]
+
+
+async def _upsert_sized(draft, groups):
+    async def fake_patch(self, sess, draft_id, body):
+        return {}
+
+    with patch.object(DeliverooClient, "selfserve_patch_draft", fake_patch):
+        return await DeliverooClient().selfserve_upsert_item(
+            _org_session(),
+            draft=draft,
+            name_en="Lotus Cookie Melt",
+            price=Decimal("0"),
+            plu="FG0151",
+            category_name="Christmas",
+            modifier_groups=groups,
+            new_item_price_minor=True,
+        )
+
+
+@pytest.mark.asyncio
+async def test_selfserve_upsert_new_sized_item_with_every_size_out_is_not_created():
+    """FG0151, 2026-12-17: every size out at DSO made a price-0 item with no
+    group, linked into its category — AED 0 once published."""
+    draft = _draft_with(
+        [], categories=[{"id": "c1", "name": {"en": "Christmas"}, "item_ids": []}]
+    )
+    draft["menu"]["modifiers"] = []
+    result = await _upsert_sized(draft, _size_groups("Small", "Large"))
+    assert result["sellable"] is False
+    assert "Your Choice of Size" in result["unsellable_reason"]
+    assert result["action"].startswith("skipped")
+    assert result["category"].startswith("not linked")
+    menu = draft["menu"]
+    assert all(i.get("type") != "ITEM" for i in menu["items"])
+    assert menu["categories"][0]["item_ids"] == []
+    assert menu["modifiers"] == []
+
+
+@pytest.mark.asyncio
+async def test_selfserve_upsert_existing_sized_item_unlinked_then_relinked():
+    draft = _draft_with(
+        [], categories=[{"id": "c1", "name": {"en": "Christmas"}, "item_ids": []}]
+    )
+    draft["menu"]["modifiers"] = []
+    first = await _upsert_sized(draft, _size_groups())
+    assert first["sellable"] is True and first["category"] == "linked (item_ids)"
+    item_id = first["item_id"]
+
+    out = await _upsert_sized(draft, _size_groups("Small", "Large"))
+    assert out["sellable"] is False and out["action"] == "update"
+    assert out["category"].startswith("unlinked")
+    assert draft["menu"]["categories"][0]["item_ids"] == []
+    item = next(i for i in draft["menu"]["items"] if i["id"] == item_id)
+    assert item["modifier_ids"] == []  # no required group left with zero options
+    assert draft["menu"]["modifiers"] == []
+
+    back = await _upsert_sized(draft, _size_groups("Small"))
+    assert back["sellable"] is True
+    assert back["category"] == "linked (item_ids)"
+    assert draft["menu"]["categories"][0]["item_ids"] == [item_id]
+    mod = draft["menu"]["modifiers"][0]
+    choices = {c["id"]: c["name"]["en"] for c in draft["menu"]["items"]}
+    assert [choices[i] for i in mod["item_ids"]] == ["Large"]
