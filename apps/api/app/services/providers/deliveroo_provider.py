@@ -889,19 +889,23 @@ class DeliverooClient(BaseAggregatorClient):
         if modifier_groups:
             modifiers_status = _upsert_size_modifiers(menu, target, modifier_groups)
 
-        # New item: link it into its category, adapting to the draft's own link shape.
+        # Link the item into its category, adapting to the draft's own link shape.
+        # A new item is linked; an existing item already in its category is left
+        # alone; an existing item that sits only in OTHER categories has been moved
+        # in MM (its integrator L1 group changed), so it is unlinked from those and
+        # linked into the new one — the move a whole-draft PATCH carries.
         category_status = "n/a (existing item)"
-        linked = any(
-            target["id"] in (c.get("item_ids") or [])
-            or target["id"]
-            in [x.get("id") if isinstance(x, dict) else x for x in c.get("items") or []]
-            for c in menu.get("categories") or []
-        )
-        if category_name and linked:
-            category_status = "already linked"
-        if category_name and not linked:
-            cats = menu.get("categories") or []
-            cat = next(
+        moving = False
+        moved_from: list[str] = []
+
+        def _holds(c: dict[str, Any]) -> bool:
+            return target["id"] in (c.get("item_ids") or []) or target["id"] in [
+                x.get("id") if isinstance(x, dict) else x for x in c.get("items") or []
+            ]
+
+        cats = menu.get("categories") or []
+        cat = (
+            next(
                 (
                     c
                     for c in cats
@@ -909,6 +913,45 @@ class DeliverooClient(BaseAggregatorClient):
                 ),
                 None,
             )
+            if category_name
+            else None
+        )
+        linked = any(_holds(c) for c in cats)
+        if category_name and linked and cat is not None and _holds(cat):
+            category_status = "already linked"
+        elif category_name and linked:
+            moved_from = [
+                self._norm_name(c.get("name"))
+                for c in cats
+                if c is not cat and _holds(c)
+            ]
+            can_link = (
+                cat is None and bool(cats) and isinstance(cats[0].get("item_ids"), list)
+            ) or (
+                cat is not None
+                and (
+                    isinstance(cat.get("item_ids"), list)
+                    or isinstance(cat.get("items"), list)
+                )
+            )
+            if not can_link:
+                # Nowhere known to move it to: leave it where it is rather than
+                # unlink it into no category (deliveroo drops an unlisted item).
+                category_status = (
+                    f"warning: not moved, no linkable category {category_name!r}"
+                )
+            else:
+                _unlink_items(menu, {target["id"]})
+                for c in cats:
+                    if isinstance(c.get("items"), list):
+                        c["items"] = [
+                            x
+                            for x in c["items"]
+                            if (x.get("id") if isinstance(x, dict) else x)
+                            != target["id"]
+                        ]
+                moving, linked = True, False
+        if category_name and not linked:
             if cat is None and cats and isinstance(cats[0].get("item_ids"), list):
                 # A new marketplace category (Christmas): add it to the draft in
                 # the shape its categories already have, holding this item, the
@@ -940,6 +983,8 @@ class DeliverooClient(BaseAggregatorClient):
                 category_status = "linked (items)"
             else:
                 category_status = "warning: category has no known item-link field"
+            if moving:
+                category_status = f"moved from {moved_from}; {category_status}"
 
         # The PATCH's `last_updated_at` is the optimistic-concurrency token, and it is
         # the GET's `updated_at` (a nanosecond-string version) — NOT a field named
@@ -963,6 +1008,7 @@ class DeliverooClient(BaseAggregatorClient):
             "item_id": target["id"],
             "price": price_status,
             "category": category_status,
+            "category_moved": moving,
             "published": published,
             "patch_ok": bool(patched) or patched is None,
             "modifiers": modifiers_status,

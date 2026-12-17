@@ -814,10 +814,15 @@ class NoonClient(BaseAggregatorClient):
         image: str | None = None,
         active: bool | None = None,
         modifiers: list[str] | None = None,
+        category_code: str | None = None,
         publish: bool = True,
     ) -> Any:
         """Edit one item on a noon menu — read-modify-write, verified live
         2026-09-05.
+
+        `category_code` moves the item to another category of the same menu (the
+        edit's `categoryCode`; used live 2026-12-17 to move FG0151 Cookies →
+        Christmas). Like every edit it stages on the draft menu.
 
         `POST /_food-restaurant/menu/item/edit` takes the FULL item object (not a
         partial patch), so pass the item as `menu/details` returned it and this
@@ -846,6 +851,8 @@ class NoonClient(BaseAggregatorClient):
             body["isActive"] = active
         if modifiers is not None:
             body["modifiers"] = list(modifiers)
+        if category_code is not None:
+            body["categoryCode"] = category_code
         result = await self.request_json(
             session,
             "POST",
