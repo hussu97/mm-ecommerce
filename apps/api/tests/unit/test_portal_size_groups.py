@@ -199,3 +199,129 @@ def test_deliveroo_optional_single_pick_is_a_variation_not_a_size():
     mod = menu["modifiers"][0]
     assert mod["type"] == "product-variation"  # "add-on" is not a Deliveroo type
     assert (mod["min_selection"], mod["max_selection"]) == (0, 1)
+
+
+# ── no sellable size on the DSO draft (FG0151, 2026-12-17) ─────────────────────
+# A sized item is priced 0 with its price on a required size group. When every
+# size is out, the group would be left with no option and the item listed for
+# AED 0; these pin the pure helpers that stop that.
+
+
+def _all_sold_out():
+    groups = _groups_json(sold_750=True)
+    for o in groups[0]["options"]:
+        o["sold_out"] = True
+    return groups
+
+
+def test_deliveroo_all_sizes_out_leaves_an_empty_required_group_that_is_dropped():
+    from app.services.providers.deliveroo_provider import (
+        _drop_empty_required_groups,
+        _unsellable_reason,
+    )
+
+    item = {"id": "it1", "type": "ITEM", "price_info": {"price": 0}}
+    menu = {"items": [item], "modifiers": []}
+    rep = _upsert_size_modifiers(menu, item, _all_sold_out())
+    assert rep["Your Choice of Size"]["listed"] == []
+    dropped = _drop_empty_required_groups(menu, item)
+    assert dropped == ["Your Choice of Size"]
+    # never left on the item nor in the draft
+    assert item["modifier_ids"] == []
+    assert menu["modifiers"] == []
+    reason = _unsellable_reason(menu, item, dropped=dropped, check_price=True)
+    assert reason and "Your Choice of Size" in reason
+
+
+def test_deliveroo_a_size_that_goes_out_comes_off_an_existing_group():
+    item = {"id": "it1", "type": "ITEM", "modifier_ids": []}
+    menu = {"items": [item], "modifiers": []}
+    _upsert_size_modifiers(menu, item, _groups_json(sold_750=False))
+    mod = menu["modifiers"][0]
+    assert len(mod["item_ids"]) == 3
+    _upsert_size_modifiers(menu, item, _groups_json(sold_750=True))
+    names = {
+        c["id"]: c["name"]["en"] for c in menu["items"] if c.get("type") == "CHOICE"
+    }
+    assert [names[i] for i in mod["item_ids"]] == ["250 grams", "500 grams"]
+    # back in stock: listed again, in the same group, not a duplicate
+    _upsert_size_modifiers(menu, item, _groups_json(sold_750=False))
+    assert len(menu["modifiers"]) == 1
+    assert sorted(names[i] for i in mod["item_ids"]) == [
+        "250 grams",
+        "500 grams",
+        "750 grams",
+    ]
+
+
+def test_deliveroo_existing_group_emptied_is_dropped_with_its_overrides():
+    from app.services.providers.deliveroo_provider import _drop_empty_required_groups
+
+    item = {"id": "it1", "type": "ITEM", "modifier_ids": []}
+    menu = {"items": [item], "modifiers": []}
+    _upsert_size_modifiers(menu, item, _groups_json(sold_750=False))
+    mod_id = menu["modifiers"][0]["id"]
+    _upsert_size_modifiers(menu, item, _all_sold_out())
+    assert menu["modifiers"][0]["item_ids"] == []
+    assert _drop_empty_required_groups(menu, item) == ["Your Choice of Size"]
+    assert item["modifier_ids"] == [] and menu["modifiers"] == []
+    for c in menu["items"]:
+        if c.get("type") == "CHOICE":
+            assert all(
+                ov.get("id") != mod_id for ov in c["price_info"]["overrides"]
+            )  # no override left pointing at a deleted group
+
+
+def test_deliveroo_shared_empty_group_is_detached_but_kept_for_its_other_item():
+    from app.services.providers.deliveroo_provider import _drop_empty_required_groups
+
+    mod = {"id": "m1", "name": {"en": "Size"}, "min_selection": 1, "item_ids": []}
+    a = {"id": "a", "modifier_ids": ["m1"]}
+    b = {"id": "b", "modifier_ids": ["m1"]}
+    menu = {"items": [a, b], "modifiers": [mod]}
+    assert _drop_empty_required_groups(menu, a) == ["Size"]
+    assert a["modifier_ids"] == [] and b["modifier_ids"] == ["m1"]
+    assert menu["modifiers"] == [mod]
+
+
+def test_deliveroo_optional_empty_group_is_not_a_reason_to_unlist():
+    from app.services.providers.deliveroo_provider import (
+        _drop_empty_required_groups,
+        _unsellable_reason,
+    )
+
+    size = {"id": "s", "min_selection": 1, "item_ids": ["c1"], "name": {"en": "S"}}
+    extra = {"id": "x", "min_selection": 0, "item_ids": [], "name": {"en": "X"}}
+    item = {"id": "it1", "modifier_ids": ["s", "x"], "price_info": {"price": 0}}
+    menu = {"items": [item], "modifiers": [size, extra]}
+    assert _drop_empty_required_groups(menu, item) == []
+    assert item["modifier_ids"] == ["s", "x"]
+    assert _unsellable_reason(menu, item, dropped=[], check_price=True) is None
+
+
+def test_deliveroo_unsellable_reason_zero_price_needs_a_priced_size():
+    from app.services.providers.deliveroo_provider import _unsellable_reason
+
+    menu = {"modifiers": []}
+    zero = {"id": "z", "price_info": {"price": 0}, "modifier_ids": []}
+    assert _unsellable_reason(menu, zero, dropped=[], check_price=True) == (
+        "priced 0 with no size to choose"
+    )
+    # caller did not describe the groups: an unset price is the reviewer's
+    assert _unsellable_reason(menu, zero, dropped=[], check_price=False) is None
+    priced = {"id": "p", "price_info": {"price": 4500}, "modifier_ids": []}
+    assert _unsellable_reason(menu, priced, dropped=[], check_price=True) is None
+
+
+def test_deliveroo_unlink_items_handles_the_items_link_shape():
+    from app.services.providers.deliveroo_provider import _unlink_items
+
+    menu = {
+        "categories": [
+            {"id": "c1", "items": [{"id": "a"}, {"id": "b"}]},
+            {"id": "c2", "items": ["a", "c"]},
+        ]
+    }
+    assert _unlink_items(menu, {"a"}) == ["a"]
+    assert menu["categories"][0]["items"] == [{"id": "b"}]
+    assert menu["categories"][1]["items"] == ["c"]

@@ -1879,6 +1879,15 @@ async def enrich_existing_item(
             "Deliveroo DSO item upserted on the self-serve draft (staged, NOT "
             "published — review + publish in the Menu Manager)."
         )
+        if not result.get("sellable", True):
+            # Every size is out at DSO: the item is kept off the draft's
+            # categories rather than listed at AED 0; the next sync with a size
+            # back in stock links it again.
+            out["note"] = (
+                "Deliveroo DSO item kept OFF the self-serve draft menu: "
+                f"{result.get('unsellable_reason')}. Re-sync once a size is back "
+                "in stock at DSO to list it again (staged, NOT published)."
+            )
         return out
 
     if target == "talabat":
