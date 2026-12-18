@@ -93,6 +93,23 @@ _REFRESH_URL = f"{_API}/session/refresh"
 #: self-serve (non-Foodics) outlets; `branch_drn_ids` says which outlets it serves.
 _SELFSERVE = "https://restaurant-hub-api.deliveroo.net/api/menus_api/selfserve"
 
+#: The Live Orders ("web ROM") host: the Hub's Live orders → "Menu items" tab,
+#: where staff mark an item In stock / Sold out today / Off the menu. That is
+#: the ONLY availability Deliveroo has — the self-serve draft carries none
+#: (`availability` is null on every draft item) — and it applies to the live
+#: menu at once, with no draft publish. Reached server-side (verified on the VM
+#: 2026-12-18): `POST {_HUB}/api-gw/webrom/logon-pass {restaurant_id: <branch
+#: DRN>}` (the numeric id → 400 "Invalid restaurant_id") mints a one-time pass,
+#: `POST {_WEBROM}/logon-with-pass {pass}` trades it for a `token`, and every
+#: webrom call carries `x-session-auth: <numeric id>:<token>`.
+_WEBROM = "https://api.webrom.restaurants.deliveroo.com"
+_WEBROM_CLIENT = {"X-Roo-Restaurant-Manager-Client": "web-rom"}
+
+#: Webrom item statuses: in stock, "Sold out today", "Off the menu".
+WEBROM_ACTIVE = "ACTIVE"
+WEBROM_UNAVAILABLE = "UNAVAILABLE"
+WEBROM_NOT_OFFERED = "NOT_OFFERED"
+
 #: The org and outlet ids are read from the DB ONLY — the org from
 #: `aggregator_account.extras.org_id`, the outlets from the `aggregator_branch_map`
 #: rows for this channel. There are deliberately NO hard-coded fallbacks: the old
@@ -1055,6 +1072,122 @@ class DeliverooClient(BaseAggregatorClient):
         }
         await self.selfserve_patch_draft(session, str(draft.get("drn_id")), body)
         return {"unlinked": removed}
+
+    # ── Live item availability (webrom) ──────────────────────────────────────
+
+    async def webrom_logon(
+        self, session: LoadedSession, outlet_id: str
+    ) -> tuple[str, str, str]:
+        """A webrom token for one outlet: `(numeric id, branch DRN, token)`.
+
+        The pass is asked for by the outlet's branch DRN; the token comes back
+        with the numeric id and DRN it is good for, which are checked against
+        the outlet asked for so a token is never used on the wrong outlet."""
+        drn = await self.restaurant_drn(session, outlet_id)
+        minted = await self.request_json(
+            session,
+            "POST",
+            f"{_HUB}/api-gw/webrom/logon-pass",
+            json_body={"restaurant_id": drn},
+        )
+        one_time = (minted or {}).get("pass") if isinstance(minted, dict) else None
+        if not one_time:
+            raise AggregatorUnavailableError(
+                "deliveroo: webrom logon-pass gave no pass"
+            )
+        body = await self._webrom_call(
+            session,
+            "POST",
+            "/logon-with-pass",
+            headers={"Content-Type": "application/json"},
+            data=json.dumps({"pass": one_time}),
+        )
+        token = (body or {}).get("token") if isinstance(body, dict) else None
+        rid = str((body or {}).get("restaurant_id") or "")
+        if not token or rid != str(outlet_id):
+            raise AggregatorUnavailableError(
+                f"deliveroo: webrom logon for {outlet_id} came back for {rid or '?'}"
+            )
+        return rid, str(body.get("restaurant_drn_id") or drn), str(token)
+
+    async def webrom_menu(
+        self, session: LoadedSession, restaurant_id: str, token: str
+    ) -> dict[str, Any]:
+        """The live menu with each item's status — `{categories:[{id, name,
+        top_level, items:[{id, drn_id, name, price, status}]}]}`. Sizes and
+        other choices sit, flat, in the one category that is not `top_level`
+        ("Modifiers"); which product offers which choice is not in it."""
+        body = await self._webrom_call(
+            session,
+            "GET",
+            f"/rom/{restaurant_id}/menu",
+            headers={"x-session-auth": f"{restaurant_id}:{token}"},
+        )
+        if not isinstance(body, dict):
+            raise AggregatorUnavailableError("deliveroo: webrom menu is not an object")
+        return body
+
+    async def webrom_set_unavailable(
+        self,
+        session: LoadedSession,
+        restaurant_id: str,
+        token: str,
+        *,
+        unavailable: list[str],
+        not_offered: list[str],
+    ) -> None:
+        """Set the outlet's WHOLE unavailable list — `PUT /rom/{id}/unavailable_items
+        {menu_items: [Sold out today ids], not_offered_items: [Off the menu ids]}`.
+
+        It is a replacement, not a delta: the Hub's own "Menu items" tab sends
+        every item currently in each state with one changed (read from its
+        bundle, 2026-12-18), and every id left out is back in stock. So the
+        caller passes the full sets, built on a fresh read."""
+        await self._webrom_call(
+            session,
+            "PUT",
+            f"/rom/{restaurant_id}/unavailable_items",
+            headers={
+                "x-session-auth": f"{restaurant_id}:{token}",
+                "Content-Type": "application/json",
+            },
+            data=json.dumps(
+                {"menu_items": unavailable, "not_offered_items": not_offered}
+            ),
+        )
+
+    async def _webrom_call(
+        self,
+        session: LoadedSession,
+        method: str,
+        path: str,
+        *,
+        headers: dict[str, str],
+        data: str | None = None,
+    ) -> Any:
+        """One webrom call. Deliberately the base transport, not this class's
+        `request_raw`: a webrom 401 is about the webrom token, and the hub
+        remint that wrapper fires on a 401 would log the whole account in
+        again for nothing."""
+        resp = await super().request_raw(
+            session,
+            method,
+            f"{_WEBROM}{path}",
+            headers={**_WEBROM_CLIENT, **headers},
+            data=data,
+        )
+        status = int(getattr(resp, "status_code", 0) or 0)
+        if status >= 400:
+            text = str(getattr(resp, "text", "") or "")[:200]
+            raise AggregatorUnavailableError(
+                f"deliveroo webrom {method} {path.split('/')[-1]} → {status}: {text}"
+            )
+        if status == 204 or not getattr(resp, "content", b""):
+            return None
+        try:
+            return resp.json()
+        except ValueError:
+            return None
 
     async def request_raw(
         self,

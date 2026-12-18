@@ -686,3 +686,258 @@ def test_product_with_every_size_out_is_not_pushed_on():
     partial = Resolution(products={"L": P_BOX}, options={("L", "L250"): O_BOX_6})
     unknown = plan_channel("noon", items, partial, _desired(off_options=[O_BOX_6]))
     assert ("L", True) in {(c.ref, c.available) for c in unknown.changes}
+
+
+# ── Deliveroo (webrom availability + self-serve draft structure) ─────────────
+
+#: The shapes read live from DSO on 2026-12-18: the webrom menu lists products in
+#: top-level categories and every choice flat in "Modifiers"; the draft says
+#: which product offers which choice. "3 Pieces" is ONE item shared by every
+#: brownie and cookie, and it being Off the menu took all of them off.
+ROO_MENU = {
+    "categories": [
+        {
+            "id": 1,
+            "name": "Modifiers",
+            "top_level": False,
+            "items": [
+                {"id": 900, "name": "3 Pieces", "status": "NOT_OFFERED"},
+                {"id": 901, "name": "6 Pieces", "status": "NOT_OFFERED"},
+                {"id": 950, "name": "250 grams", "status": "ACTIVE"},
+                {"id": 960, "name": "Kinder Cookie", "status": "UNAVAILABLE"},
+            ],
+        },
+        {
+            "id": 2,
+            "name": "Brownies",
+            "top_level": True,
+            "items": [
+                {"id": 100, "name": "Ferrero Brownies", "status": "ACTIVE"},
+                {"id": 101, "name": "Lindor Brownies", "status": "ACTIVE"},
+            ],
+        },
+        {
+            "id": 3,
+            "name": "Cookie Melt",
+            "top_level": True,
+            "items": [{"id": 200, "name": "Lotus Cookie Melt", "status": "ACTIVE"}],
+        },
+        {
+            "id": 4,
+            "name": "Cakes",
+            "top_level": True,
+            "items": [{"id": 300, "name": "Basque Cheesecake", "status": "ACTIVE"}],
+        },
+    ]
+}
+ROO_DRAFT = {
+    "drn_id": "d",
+    "menu": {
+        "items": [
+            {
+                "id": "a",
+                "type": "ITEM",
+                "name": {"en": "Ferrero Brownies"},
+                "modifier_ids": ["q"],
+            },
+            {
+                "id": "b",
+                "type": "ITEM",
+                "name": {"en": "Lindor Brownies"},
+                "modifier_ids": ["q"],
+            },
+            {
+                "id": "c",
+                "type": "ITEM",
+                "name": {"en": "Lotus Cookie Melt"},
+                "modifier_ids": ["s"],
+            },
+            {
+                "id": "d",
+                "type": "ITEM",
+                "name": {"en": "Basque Cheesecake"},
+                "modifier_ids": [],
+            },
+            {"id": "x3", "type": "CHOICE", "name": {"en": "3 Pieces"}},
+            {"id": "x6", "type": "CHOICE", "name": {"en": "6 Pieces"}},
+            {"id": "g250", "type": "CHOICE", "name": {"en": "250 grams"}},
+            {"id": "g500", "type": "CHOICE", "name": {"en": "500 grams"}},
+        ],
+        "modifiers": [
+            {"id": "q", "item_ids": ["x3", "x6"]},
+            {"id": "s", "item_ids": ["g250", "g500"]},
+        ],
+    },
+}
+P_FERRERO, P_LINDOR, P_LOTUS = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+O_F3, O_F6, O_L3, O_L6, O_LOTUS250 = (uuid.uuid4() for _ in range(5))
+
+
+def _roo_items():
+    items, notes = pa.parse_deliveroo_availability(ROO_MENU, ROO_DRAFT)
+    return items, notes
+
+
+def _roo_resolution():
+    return Resolution(
+        products={"100": P_FERRERO, "101": P_LINDOR, "200": P_LOTUS, "300": P_SLICE},
+        options={
+            ("100", "900"): O_F3,
+            ("100", "901"): O_F6,
+            ("101", "900"): O_L3,
+            ("101", "901"): O_L6,
+            ("200", "950"): O_LOTUS250,
+        },
+    )
+
+
+def test_deliveroo_reads_status_and_links_shared_sizes_through_the_draft():
+    items, notes = _roo_items()
+    by = {(i.kind, i.parent_ref, i.ref): i for i in items}
+    assert by[(PRODUCT, None, "100")].available is True
+    # One shared choice, one carrier row per product that offers it.
+    assert by[(OPTION, "100", "900")].available is False
+    assert by[(OPTION, "101", "900")].available is False
+    assert by[(OPTION, "100", "900")].group_ref == "q"
+    # A choice only in the Modifiers list (box flavour) is no product's size.
+    assert not any(i.ref == "960" for i in items)
+    # 500 grams is in the draft but not on the live menu: noted, not invented.
+    assert any("500 grams" in n and "not on the live menu" in n for n in notes)
+    assert not any(i.kind == OPTION and i.name == "500 grams" for i in items)
+
+
+def test_deliveroo_puts_shared_sizes_back_when_every_carrier_has_them_on():
+    # The 2026-12-18 state: products ACTIVE, 3/6 Pieces Off the menu, MM all on.
+    items, _ = _roo_items()
+    plan = plan_channel(
+        "deliveroo", items, _roo_resolution(), _desired(), off_when_sizes_out=True
+    )
+    assert {(c.ref, c.available) for c in plan.changes} == {
+        ("900", True),
+        ("901", True),
+    }
+    assert all(c.parent_name == "2 products" for c in plan.changes)
+
+
+def test_deliveroo_shared_size_disagreement_is_a_conflict_not_a_guess():
+    items, _ = _roo_items()
+    plan = plan_channel(
+        "deliveroo",
+        items,
+        _roo_resolution(),
+        _desired(off_options=[O_L6]),  # Lindor's 6 out, Ferrero's 6 on
+        off_when_sizes_out=True,
+    )
+    assert {(c.ref, c.available) for c in plan.changes} == {("900", True)}
+    assert [c["ref"] for c in plan.conflicts] == ["901"]
+
+
+def test_deliveroo_product_with_every_size_out_goes_off_and_stops_voting():
+    # Lindor sold out in every size: Lindor itself goes off (it must not wait on
+    # a choice Ferrero still sells), and its sizes no longer block Ferrero's.
+    items, _ = _roo_items()
+    until = datetime(2026, 12, 19, 6, tzinfo=timezone.utc)
+    plan = plan_channel(
+        "deliveroo",
+        items,
+        _roo_resolution(),
+        _desired(off_options=[O_L3, O_L6], until_options={O_L3: until, O_L6: until}),
+        off_when_sizes_out=True,
+    )
+    changes = {(c.ref, c.available): c for c in plan.changes}
+    assert set(changes) == {("101", False), ("900", True), ("901", True)}
+    assert changes[("101", False)].until == until
+    assert changes[("101", False)].reason == "every size out in MM"
+    assert plan.conflicts == []
+
+    # Without the flag (Careem/noon/Keeta behaviour) the sizes conflict instead.
+    other = plan_channel(
+        "deliveroo", items, _roo_resolution(), _desired(off_options=[O_L3, O_L6])
+    )
+    assert ("101", False) not in {(c.ref, c.available) for c in other.changes}
+    assert sorted(c["ref"] for c in other.conflicts) == ["900", "901"]
+
+
+def test_deliveroo_product_out_in_mm_and_scoped_away_go_off():
+    items, _ = _roo_items()
+    plan = plan_channel(
+        "deliveroo",
+        items,
+        _roo_resolution(),
+        _desired(off_products=[P_SLICE], away=[P_LOTUS]),
+        off_when_sizes_out=True,
+    )
+    offs = {c.ref for c in plan.changes if not c.available}
+    assert offs == {"300", "200"}
+
+
+def test_deliveroo_target_sets_keep_unplanned_items_and_pick_the_off_state():
+    until = datetime(2026, 12, 19, tzinfo=timezone.utc)
+    changes = [
+        _change("deliveroo", OPTION, "900", True),  # was Off the menu → on
+        _change("deliveroo", PRODUCT, "100", False),  # standing → Off the menu
+        _change("deliveroo", PRODUCT, "101", False, until=until),  # → Sold out today
+    ]
+    unavailable, not_offered = pa.deliveroo_target_sets(ROO_MENU, changes)
+    # 960 (unplanned, Sold out today) and 901 (unplanned, Off the menu) stay put.
+    assert unavailable == ["101", "960"]
+    assert not_offered == ["100", "901"]
+
+
+async def test_deliveroo_writes_one_full_put_only_when_live(monkeypatch, live):
+    from app.services.providers import deliveroo_provider as dp
+
+    put = AsyncMock()
+    monkeypatch.setattr(dp.provider, "webrom_set_unavailable", put)
+    context = {
+        "sessions": {"deliveroo": "s"},
+        "deliveroo": {"auth": ("693361", "tok"), "menu": ROO_MENU},
+    }
+    plan = _plan_with("deliveroo", _change("deliveroo", OPTION, "900", True))
+
+    live("careem,noon,keeta")
+    await pa.apply_plans([plan], context)
+    put.assert_not_awaited()
+    assert plan.live is False
+
+    live("careem,noon,keeta,deliveroo")
+    await pa.apply_plans([plan], context)
+    put.assert_awaited_once()
+    assert put.await_args.args[1:] == ("693361", "tok")
+    assert put.await_args.kwargs == {"unavailable": ["960"], "not_offered": ["901"]}
+    assert plan.applied and not plan.write_errors
+
+
+async def test_deliveroo_failed_put_is_recorded(monkeypatch):
+    from app.services.providers import deliveroo_provider as dp
+
+    monkeypatch.setattr(
+        dp.provider,
+        "webrom_set_unavailable",
+        AsyncMock(side_effect=RuntimeError("429")),
+    )
+    plan = _plan_with("deliveroo", _change("deliveroo", OPTION, "900", True))
+    await pa.write_deliveroo(plan, "s", ("693361", "tok"), ROO_MENU)
+    assert len(plan.write_errors) == 1 and not plan.applied
+
+
+async def test_deliveroo_read_fails_the_channel_without_a_draft(monkeypatch):
+    from app.services.providers import deliveroo_provider as dp
+
+    monkeypatch.setattr(
+        dp.provider, "webrom_logon", AsyncMock(return_value=("693361", "drn", "tok"))
+    )
+    monkeypatch.setattr(dp.provider, "webrom_menu", AsyncMock(return_value=ROO_MENU))
+    monkeypatch.setattr(
+        dp.provider, "selfserve_draft_for_branch", AsyncMock(return_value=None)
+    )
+    with pytest.raises(pa.AggregatorUnavailableError):
+        await pa.read_deliveroo("s", "693361")
+
+    monkeypatch.setattr(
+        dp.provider, "selfserve_draft_for_branch", AsyncMock(return_value=ROO_DRAFT)
+    )
+    items, _, ctx = await pa.read_deliveroo("s", "693361")
+    assert ctx["auth"] == ("693361", "tok") and ctx["menu"] is ROO_MENU
+    assert dp.provider.selfserve_draft_for_branch.await_args.args[1] == "drn"
+    assert any(i.kind == OPTION for i in items)
