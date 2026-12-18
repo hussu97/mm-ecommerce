@@ -297,7 +297,7 @@ async def _run_keeta_item_status() -> None:
             error=result.get("error"),
             result={
                 k: result[k]
-                for k in ("planned", "applied", "report")
+                for k in ("planned", "applied", "write_errors", "report")
                 if result.get(k) is not None
             }
             or None,

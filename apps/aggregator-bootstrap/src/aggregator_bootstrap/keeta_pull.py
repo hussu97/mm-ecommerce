@@ -1013,7 +1013,16 @@ async def reconcile_keeta_availability(
                     by_status: dict[int, list[int]] = {}
                     for spu_id, status in (plan.get("spu") or {}).items():
                         by_status.setdefault(int(status), []).append(int(spu_id))
-                    for status, ids in by_status.items():
+                    skus = sorted(
+                        plan.get("choice_skus") or [],
+                        key=lambda s: int(s["status"]) != 1,
+                    )
+
+                    async def _spus(status: int) -> None:
+                        nonlocal applied
+                        ids = by_status.get(status)
+                        if not ids:
+                            return
                         res = await _signed_post(
                             page,
                             KEETA_SPU_BATCH_STATUS_ENDPOINT,
@@ -1029,7 +1038,13 @@ async def reconcile_keeta_availability(
                             applied += len(ids)
                         else:
                             errors.append(f"spu {ids} -> {status}: {res}")
-                    for sku in plan.get("choice_skus") or []:
+
+                    # Products off first (nothing sells while sizes move), then
+                    # sizes on before sizes off (a group never passes through
+                    # zero, which Keeta refuses), then products on last — so a
+                    # product comes back with its sizes already right.
+                    await _spus(0)
+                    for sku in skus:
                         res = await _signed_post(
                             page,
                             KEETA_CHOICE_SKU_STATUS_ENDPOINT,
@@ -1052,10 +1067,15 @@ async def reconcile_keeta_availability(
                                 f"choice {sku['group_id']}:{sku['sku_id']} -> "
                                 f"{sku['status']}: {res}"
                             )
+                    await _spus(1)
+                # One refused write is reported per item, not as the whole
+                # run failing: the rest of the shop's writes went through. The
+                # run fails only when it wrote nothing it was asked to.
                 out.update(
-                    ok=not errors,
+                    ok=not errors or applied > 0,
                     dry_run=dry,
                     error="; ".join(errors)[:1500] or None,
+                    write_errors=[e[:300] for e in errors[:50]] or None,
                     planned=plan.get("summary"),
                     report=(plan.get("report") or "")[:6000],
                     applied=applied,
