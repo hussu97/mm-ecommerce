@@ -694,6 +694,70 @@ async def test_keeta_availability_reads_plans_then_writes(monkeypatch):
     ]
 
 
+async def test_keeta_availability_write_order_and_per_item_errors(monkeypatch):
+    """Products off, then sizes on, then sizes off, then products on — so a
+    choice group never passes through zero (Keeta's 107000602) and a product
+    comes back with its sizes right. One refused write is listed per item and
+    does not fail the run when the others went through."""
+    from aggregator_bootstrap import keeta_pull
+
+    order: list[tuple] = []
+
+    async def _signed(page, endpoint, shop_id, payload):
+        if endpoint == keeta_pull.KEETA_SPU_BATCH_STATUS_ENDPOINT:
+            order.append(("spu", payload["status"], tuple(payload["idList"])))
+        elif endpoint == keeta_pull.KEETA_CHOICE_SKU_STATUS_ENDPOINT:
+            order.append(("sku", payload["status"], payload["choiceGroupSkuId"]))
+            if payload["choiceGroupSkuId"] == 9:
+                return {"code": 107000602, "message": "minimum selections"}
+        if endpoint == keeta_pull.KEETA_SPU_ENDPOINT:
+            return {"code": 0, "data": {"spuList": []}}
+        if endpoint == keeta_pull.KEETA_CHOICE_GROUP_LIST_ENDPOINT:
+            return {"code": 0, "data": {"list": []}}
+        return {"code": 0}
+
+    async def _prime(page, who):
+        return None
+
+    class _Page:
+        async def close(self):
+            return None
+
+    class _Ctx:
+        async def new_page(self):
+            return _Page()
+
+    async def _plan(shop_id, spus, groups):
+        return {
+            "dry_run": False,
+            "spu": {"11": 1, "12": 0},
+            "choice_skus": [
+                {"group_id": "500", "sku_id": "2", "status": 0},
+                {"group_id": "500", "sku_id": "3", "status": 1},
+                {"group_id": "600", "sku_id": "9", "status": 0},
+            ],
+            "summary": {},
+            "report": "r",
+        }
+
+    monkeypatch.setattr(keeta_pull, "_signed_post", _signed)
+    monkeypatch.setattr(keeta_pull, "_prime_keeta_session", _prime)
+    out = await keeta_pull.reconcile_keeta_availability(
+        _Ctx(), [{"id": "c1", "shop_id": "1644170195"}], plan_for=_plan
+    )
+    assert order == [
+        ("spu", 0, (12,)),
+        ("sku", 1, 3),
+        ("sku", 0, 2),
+        ("sku", 0, 9),
+        ("spu", 1, (11,)),
+    ]
+    assert out[0]["ok"] is True and out[0]["applied"] == 4
+    assert len(out[0]["write_errors"]) == 1
+    assert out[0]["write_errors"][0].startswith("choice 600:9 -> 0")
+    assert "107000602" in out[0]["error"]
+
+
 def test_keeta_shop_status_bodies_are_the_portals_own():
     from aggregator_bootstrap.keeta_pull import (
         keeta_shop_status_body,

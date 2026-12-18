@@ -973,9 +973,17 @@ async def plan_keeta_shop(
     plan = plan_channel(
         KEETA, items, resolution, desired, direction_off_only=off_only()
     )
+    guard_keeta_min_selection(
+        plan,
+        items,
+        keeta_group_minimums(payload),
+        mapped=set(resolution.products),
+    )
     plan.live = is_live(KEETA)
     writes: dict[str, Any] = {"spu": {}, "choice_skus": [], "dry_run": not plan.live}
-    for c in plan.changes:
+    # Sizes going on before sizes going off: a group that swaps its one
+    # available size never passes through zero, which Keeta refuses.
+    for c in sorted(plan.changes, key=lambda c: not c.available):
         status = 1 if c.available else 0
         if c.kind == PRODUCT:
             writes["spu"][c.ref] = status
@@ -985,6 +993,116 @@ async def plan_keeta_shop(
                 {"group_id": group_id, "sku_id": sku_id, "status": status}
             )
     return plan, writes
+
+
+def keeta_group_minimums(payload: Any) -> dict[str, int]:
+    """Each choice group's `minNumber` from the worker's read. Pure."""
+    payload = payload if isinstance(payload, dict) else {}
+    out: dict[str, int] = {}
+    for g in payload.get("choiceGroups") or []:
+        if not isinstance(g, dict) or g.get("id") is None:
+            continue
+        try:
+            out[str(g["id"])] = int(g["minNumber"])
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def guard_keeta_min_selection(
+    plan: ChannelPlan,
+    items: list[PortalItem],
+    group_min: dict[str, int],
+    *,
+    mapped: set[str],
+) -> None:
+    """Keep Keeta's writes inside its minimum-selection rule. Pure, in place.
+
+    Keeta refuses a size write that leaves a choice group with fewer available
+    sizes than the group's `minNumber` (107000602 "Total available options
+    cannot be less than the minimum selections allowed"), so the last size of
+    a product could never be written off: from 2026-12-16 every run failed on
+    Kinder Cookies · 3 Pieces and the size stayed on sale on Keeta while MM
+    had it out. A group the plan would leave short is "starved", and then:
+
+    * enough of its "off" writes are dropped to keep `minNumber` sizes on, so
+      every write the worker sends is one Keeta accepts;
+    * every matched product carrying it is taken off (or left off, and an "on"
+      for it is dropped) — with every size out nothing on it can be bought,
+      which is what the size writes were for. `plan_channel` already counts an
+      off product whose sizes are all out as in sync, so this does not flap.
+
+    A group whose `minNumber` the read did not carry is taken to need one: the
+    groups this loop writes are sizes, which a customer must pick.
+    """
+    final: dict[str, dict[str, bool]] = defaultdict(dict)
+    current: dict[str, bool] = {}
+    carriers: dict[str, list[PortalItem]] = defaultdict(list)
+    spus: dict[str, PortalItem] = {}
+    for it in items:
+        if it.kind == PRODUCT:
+            spus[it.ref] = it
+        elif it.group_ref is not None:
+            final[it.group_ref].setdefault(it.ref, it.available)
+            current.setdefault(it.ref, it.available)
+            carriers[it.group_ref].append(it)
+    for c in plan.changes:
+        if c.kind == OPTION and c.group_ref is not None:
+            final[c.group_ref][c.ref] = c.available
+
+    starved: dict[str, int] = {}
+    for gid, skus in final.items():
+        need = group_min.get(gid, 1)
+        if need > 0 and sum(skus.values()) < need:
+            starved[gid] = need
+    if not starved:
+        return
+
+    # 1. Drop the "off" writes Keeta would refuse, keeping `need` sizes on
+    #    (the first ones in the portal's order, so every tick keeps the same).
+    for gid, need in starved.items():
+        keep_on = max(0, need - sum(final[gid].values()))
+        for c in [c for c in plan.changes if c.kind == OPTION and c.group_ref == gid]:
+            if keep_on == 0:
+                break
+            if not c.available and current.get(c.ref):
+                plan.changes.remove(c)
+                plan.skipped.append(
+                    f"{c.describe()} — kept on: Keeta needs {need} size(s) "
+                    "available in the group; the product goes off instead"
+                )
+                keep_on -= 1
+
+    # 2. The products carrying a starved group go off, and stay off.
+    off: dict[str, str] = {}
+    for gid in starved:
+        for it in carriers[gid]:
+            if it.parent_ref in mapped:
+                off.setdefault(it.parent_ref, it.parent_name or it.parent_ref)
+    for ref in off:
+        for bucket in (plan.changes, plan.held):
+            for c in [
+                c for c in bucket if c.kind == PRODUCT and c.ref == ref and c.available
+            ]:
+                # Off on the portal is the right answer (see `plan_channel`).
+                bucket.remove(c)
+                plan.in_sync += 1
+        spu = spus.get(ref)
+        if spu is None or not spu.available:
+            continue
+        if any(c.kind == PRODUCT and c.ref == ref for c in plan.changes):
+            continue
+        plan.in_sync -= 1
+        plan.changes.append(
+            Change(
+                channel=KEETA,
+                kind=PRODUCT,
+                ref=ref,
+                name=spu.name,
+                available=False,
+                reason="every size out in MM (Keeta keeps one size on)",
+            )
+        )
 
 
 async def _queue_keeta(refs: list[_BranchRef]) -> int:

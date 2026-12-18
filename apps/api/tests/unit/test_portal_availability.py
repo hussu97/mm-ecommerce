@@ -458,7 +458,15 @@ async def test_keeta_plan_turns_changes_into_worker_writes(monkeypatch, live):
             {"id": 12, "name": "Slice", "status": 0, "skuList": [{}]},
         ],
         "choiceGroups": [
-            {"id": 500, "choiceGroupSkuList": [{"id": 2, "name": "9", "status": 1}]}
+            {
+                "id": 500,
+                "minNumber": 1,
+                # A second size stays on, so the group is never left empty.
+                "choiceGroupSkuList": [
+                    {"id": 2, "name": "9", "status": 1},
+                    {"id": 3, "name": "6", "status": 1},
+                ],
+            }
         ],
     }
     plan, writes = await pa.plan_keeta_shop(db, shop_id="1644170195", payload=payload)
@@ -471,6 +479,168 @@ async def test_keeta_plan_turns_changes_into_worker_writes(monkeypatch, live):
     live("")
     _, writes = await pa.plan_keeta_shop(db, shop_id="1644170195", payload=payload)
     assert writes["dry_run"] is True
+
+
+# ── Keeta's minimum-selection rule (107000602) ────────────────────────────────
+
+P_KINDER = uuid.uuid4()
+O_KINDER_3 = uuid.uuid4()
+O_KINDER_6 = uuid.uuid4()
+
+
+def _kinder_payload(spu_on, three_on, six_on, *, min_number=1, extra_spu=False):
+    group = {
+        "id": 115768373,
+        "choiceGroupSkuList": [
+            {"id": 679733627, "name": "3 Pieces", "status": 1 if three_on else 0},
+            {"id": 679733628, "name": "6 Pieces", "status": 1 if six_on else 0},
+        ],
+    }
+    if min_number is not None:
+        group["minNumber"] = min_number
+    spus = [
+        {
+            "id": 75328984,
+            "name": "Kinder Cookies",
+            "status": 1 if spu_on else 0,
+            "skuList": [{"choiceGroupIdList": [115768373]}],
+        }
+    ]
+    if extra_spu:
+        spus.append(
+            {
+                "id": 75328985,
+                "name": "Kinder Cookies Box",
+                "status": 1,
+                "skuList": [{"choiceGroupIdList": [115768373]}],
+            }
+        )
+    return {"spus": spus, "choiceGroups": [group]}
+
+
+async def _plan_kinder(monkeypatch, payload, *, off_options, extra_spu=False):
+    db = AsyncMock()
+    found = MagicMock()
+    found.scalar_one_or_none.return_value = uuid.uuid4()
+    db.execute.return_value = found
+    monkeypatch.setattr(
+        pa, "desired_state", AsyncMock(return_value=_desired(off_options=off_options))
+    )
+    products = {"75328984": P_KINDER}
+    options = {
+        ("75328984", "115768373:679733627"): O_KINDER_3,
+        ("75328984", "115768373:679733628"): O_KINDER_6,
+    }
+    if extra_spu:
+        products["75328985"] = P_BOX
+        options[("75328985", "115768373:679733627")] = O_KINDER_3
+        options[("75328985", "115768373:679733628")] = O_KINDER_6
+    monkeypatch.setattr(
+        pa,
+        "resolve",
+        AsyncMock(return_value=Resolution(products=products, options=options)),
+    )
+    return await pa.plan_keeta_shop(db, shop_id="1644170195", payload=payload)
+
+
+async def test_keeta_last_size_out_takes_the_product_off_not_the_size(
+    monkeypatch, live
+):
+    """The 2026-12-16 failure: 6 Pieces already off, 3 Pieces going off would
+    leave the required group empty, which Keeta refuses (107000602) — so the
+    product goes off and no size write that leaves zero is sent."""
+    live("keeta")
+    plan, writes = await _plan_kinder(
+        monkeypatch,
+        _kinder_payload(spu_on=True, three_on=True, six_on=False),
+        off_options=[O_KINDER_3, O_KINDER_6],
+    )
+    assert writes["spu"] == {"75328984": 0}
+    assert writes["choice_skus"] == []
+    assert any("3 Pieces" in s and "kept on" in s for s in plan.skipped)
+    assert plan.summary()["to_off"] == 1 and plan.summary()["to_on"] == 0
+
+    # The next tick: product off, the kept size still on — nothing to write.
+    plan, writes = await _plan_kinder(
+        monkeypatch,
+        _kinder_payload(spu_on=False, three_on=True, six_on=False),
+        off_options=[O_KINDER_3, O_KINDER_6],
+    )
+    assert writes["spu"] == {} and writes["choice_skus"] == []
+
+
+async def test_keeta_every_size_going_out_at_once_keeps_one_on(monkeypatch, live):
+    live("keeta")
+    _, writes = await _plan_kinder(
+        monkeypatch,
+        _kinder_payload(spu_on=True, three_on=True, six_on=True),
+        off_options=[O_KINDER_3, O_KINDER_6],
+    )
+    assert writes["spu"] == {"75328984": 0}
+    # One size off is fine (one stays on); the second would empty the group.
+    assert writes["choice_skus"] == [
+        {"group_id": "115768373", "sku_id": "679733628", "status": 0}
+    ]
+
+
+async def test_keeta_product_coming_back_turns_a_size_on_with_it(monkeypatch, live):
+    """Back in MM with 6 Pieces: the size goes on (before the stale 3 Pieces
+    goes off, so the group never empties) and the product goes on."""
+    live("keeta")
+    plan, writes = await _plan_kinder(
+        monkeypatch,
+        _kinder_payload(spu_on=False, three_on=True, six_on=False),
+        off_options=[O_KINDER_3],
+    )
+    assert writes["spu"] == {"75328984": 1}
+    assert writes["choice_skus"] == [
+        {"group_id": "115768373", "sku_id": "679733628", "status": 1},
+        {"group_id": "115768373", "sku_id": "679733627", "status": 0},
+    ]
+    assert plan.skipped == []
+
+
+async def test_keeta_mixed_sizes_are_written_as_before(monkeypatch, live):
+    live("keeta")
+    plan, writes = await _plan_kinder(
+        monkeypatch,
+        _kinder_payload(spu_on=True, three_on=True, six_on=True),
+        off_options=[O_KINDER_3],
+    )
+    assert writes["spu"] == {}
+    assert writes["choice_skus"] == [
+        {"group_id": "115768373", "sku_id": "679733627", "status": 0}
+    ]
+    assert plan.skipped == []
+
+
+async def test_keeta_starved_shared_group_takes_every_carrier_off(monkeypatch, live):
+    """A group with no `minNumber` in the read is taken to need one size, and
+    every matched product carrying it goes off."""
+    live("keeta")
+    _, writes = await _plan_kinder(
+        monkeypatch,
+        _kinder_payload(
+            spu_on=True, three_on=True, six_on=False, min_number=None, extra_spu=True
+        ),
+        off_options=[O_KINDER_3, O_KINDER_6],
+        extra_spu=True,
+    )
+    assert writes["spu"] == {"75328984": 0, "75328985": 0}
+    assert writes["choice_skus"] == []
+
+
+async def test_keeta_optional_group_may_go_all_off(monkeypatch, live):
+    live("keeta")
+    _, writes = await _plan_kinder(
+        monkeypatch,
+        _kinder_payload(spu_on=True, three_on=True, six_on=False, min_number=0),
+        off_options=[O_KINDER_3, O_KINDER_6],
+    )
+    assert writes["spu"] == {}
+    assert writes["choice_skus"] == [
+        {"group_id": "115768373", "sku_id": "679733627", "status": 0}
+    ]
 
 
 async def test_sweep_is_a_no_op_when_the_loop_is_off(monkeypatch):
