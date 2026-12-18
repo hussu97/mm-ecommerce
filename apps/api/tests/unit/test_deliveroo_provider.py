@@ -1240,3 +1240,73 @@ async def test_selfserve_upsert_existing_sized_item_unlinked_then_relinked():
     mod = draft["menu"]["modifiers"][0]
     choices = {c["id"]: c["name"]["en"] for c in draft["menu"]["items"]}
     assert [choices[i] for i in mod["item_ids"]] == ["Large"]
+
+
+# ── Live item availability (webrom) ──────────────────────────────────────────
+
+
+class _Resp:
+    def __init__(self, status: int, body=None):
+        self.status_code = status
+        self._body = body
+        self.content = b"x" if body is not None else b""
+        self.text = str(body)
+
+    def json(self):
+        return self._body
+
+
+async def test_webrom_logon_asks_by_drn_and_refuses_a_token_for_another_outlet():
+    import json as _json
+    from unittest.mock import AsyncMock
+
+    from app.services.providers import aggregator_base
+    from app.services.providers.aggregator_base import AggregatorUnavailableError
+    from app.services.providers.deliveroo_provider import DeliverooClient
+
+    client = DeliverooClient()
+    client.restaurant_drn = AsyncMock(return_value="drn-dso")
+    client.request_json = AsyncMock(return_value={"pass": "p1"})
+    raw = AsyncMock(
+        return_value=_Resp(
+            200, {"restaurant_id": 693361, "token": "t", "restaurant_drn_id": "drn-dso"}
+        )
+    )
+    with patch.object(aggregator_base.BaseAggregatorClient, "request_raw", raw):
+        assert await client.webrom_logon("s", "693361") == ("693361", "drn-dso", "t")
+        assert client.request_json.await_args.kwargs["json_body"] == {
+            "restaurant_id": "drn-dso"
+        }
+        assert _json.loads(raw.await_args.kwargs["data"]) == {"pass": "p1"}
+        with pytest.raises(AggregatorUnavailableError):
+            await client.webrom_logon("s", "693360")
+
+
+async def test_webrom_put_sends_full_sets_and_raises_on_an_error_status():
+    import json as _json
+    from unittest.mock import AsyncMock
+
+    from app.services.providers import aggregator_base
+    from app.services.providers.aggregator_base import AggregatorUnavailableError
+    from app.services.providers.deliveroo_provider import DeliverooClient
+
+    client = DeliverooClient()
+    raw = AsyncMock(return_value=_Resp(204))
+    with patch.object(aggregator_base.BaseAggregatorClient, "request_raw", raw):
+        await client.webrom_set_unavailable(
+            "s", "693361", "tok", unavailable=["1"], not_offered=["2", "3"]
+        )
+        method, url = raw.await_args.args[1], raw.await_args.args[2]
+        headers = raw.await_args.kwargs["headers"]
+        assert method == "PUT" and url.endswith("/rom/693361/unavailable_items")
+        assert headers["x-session-auth"] == "693361:tok"
+        assert headers["X-Roo-Restaurant-Manager-Client"] == "web-rom"
+        assert _json.loads(raw.await_args.kwargs["data"]) == {
+            "menu_items": ["1"],
+            "not_offered_items": ["2", "3"],
+        }
+        raw.return_value = _Resp(429, {"error": "slow down"})
+        with pytest.raises(AggregatorUnavailableError):
+            await client.webrom_set_unavailable(
+                "s", "693361", "tok", unavailable=[], not_offered=[]
+            )

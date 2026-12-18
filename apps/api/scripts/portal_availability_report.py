@@ -1,9 +1,12 @@
 """Print what the direct-portal availability reconcile would write — and write
 nothing.
 
-`portal_availability` keeps a non-Foodics branch's own Careem / noon outlets in
-step with MM's availability (Keeta is planned by the headed worker against its
-own read and reported on its command). This runs one planning pass the way the
+`portal_availability` keeps a non-Foodics branch's own Careem / noon /
+Deliveroo outlets in step with MM's availability (Keeta is planned by the
+headed worker against its own read and reported on its command). Deliveroo's
+plan is read from its live item availability (Live orders → Menu items) with
+the self-serve draft saying which product offers which size; what it would
+write is one PUT of the outlet's Sold out today / Off the menu lists. This runs one planning pass the way the
 loop would and prints the plan: every item it would take off or put back on,
 every size held back by `off_only`, every shared size code the products
 disagree on, and every portal item nothing in MM matches. It reads the portals

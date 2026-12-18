@@ -21,9 +21,12 @@ So this is `grubops_reconcile`'s shape, aimed at the portals directly:
   Careem's catalogue (`status` per product and per size option), noon's OUTLET
   menu (`isOos` per item, which is per outlet; the menu-level `isOos` the drift
   reader uses does not show it), Keeta's shop menu read by the headed worker in
-  the same browser run that writes. A hand edit on a portal, a dropped write, a
-  portal-side reset: all are drift, and the next tick puts them back. A read
-  that fails skips that channel for the tick — nothing is written blind.
+  the same browser run that writes, Deliveroo's Live Orders ("webrom") menu
+  (`status` per item and per size choice; which product offers which size is
+  taken from the self-serve draft, which itself carries no availability). A
+  hand edit on a portal, a dropped write, a portal-side reset: all are drift,
+  and the next tick puts them back. A read that fails skips that channel for
+  the tick — nothing is written blind.
 * **Products scoped away from the branch are held off**
   (`menu_groups.marketplace_branch_ids`): coffee is Barsha-only, so at DSO it is
   only ever taken off, never put on sale.
@@ -39,12 +42,20 @@ item nothing maps is reported and never written.
 
 **Gates.** `PORTAL_AVAILABILITY_RECONCILE_ENABLED` runs the loop at all; with it
 on and `PORTAL_AVAILABILITY_LIVE_CHANNELS` empty it is a dry run that logs the
-plan. A channel writes only once it is listed there (`careem`, `noon`, `keeta`;
-Careem sizes need `careem:options` as well, see
+plan. A channel writes only once it is listed there (`careem`, `noon`, `keeta`,
+`deliveroo`; Careem sizes need `careem:options` as well, see
 `careem_provider.set_customization_option_statuses`).
 `PORTAL_AVAILABILITY_DIRECTION=off_only` holds back every "put on sale".
-Deliveroo is read-and-report only: it has no sold-out write path yet (its
-customer menu hides a sold-out size by itself).
+
+**Deliveroo** writes the Hub's own item availability (Live orders → Menu
+items: In stock / Sold out today / Off the menu), one PUT of the outlet's whole
+unavailable list per tick, built on that tick's read. It never edits or
+publishes the self-serve draft, so the draft's 1-publish-a-minute limit and the
+AED-0 hazard of a size group emptied on the draft (PR #215) do not arise. A
+size choice there is one item shared by every product that offers it ("3
+Pieces" serves all the brownies and cookies), so the shared-ref rule below
+does most of the work; and a product whose every size is out in MM is taken
+off itself, so it never has to wait on a size its siblings still sell.
 
 **Session discipline** (the CLAUDE.md rule the GrubOps loop follows): every DB
 read happens on a short session closed before any portal round-trip; portal
@@ -291,7 +302,12 @@ async def resolve(
     """Match each portal item the way the order ingest does.
 
     A product by the channel's approved `external_item_map` row for its name
-    (falling back to its id — some rows were keyed by portal id); an option by
+    (falling back to its id — some rows were keyed by portal id), else — as
+    `promote._match_product` falls back — by its exact name, here only when
+    that name is exactly one ACTIVE product (the ingest takes the first hit;
+    a write is not allowed to guess). Deliveroo needs that fallback: almost
+    none of its map rows are approved, because its orders match by name. An
+    option by
     its name among THAT product's own options, active ones first, English then
     Arabic (`promote._pick_product_option`, which refuses an ambiguous pick).
     """
@@ -310,6 +326,13 @@ async def resolve(
             )
         ).all()
     }
+    by_name: dict[str, set[uuid.UUID]] = defaultdict(set)
+    for pid, name in (
+        await db.execute(
+            select(Product.id, Product.name).where(Product.is_active.is_(True))
+        )
+    ).all():
+        by_name[" ".join(str(name or "").lower().split())].add(pid)
     products: dict[str, uuid.UUID] = {}
     for it in items:
         if it.kind != PRODUCT:
@@ -317,6 +340,9 @@ async def resolve(
         pid = index.get(normalize_ref(it.name) or "") or index.get(
             normalize_ref(it.ref) or ""
         )
+        if pid is None:
+            named = by_name.get(" ".join(it.name.lower().split())) or set()
+            pid = next(iter(named)) if len(named) == 1 else None
         if pid is not None:
             products[it.ref] = pid
 
@@ -385,8 +411,13 @@ def plan_channel(
     desired: DesiredState,
     *,
     direction_off_only: bool = False,
+    off_when_sizes_out: bool = False,
 ) -> ChannelPlan:
-    """Pure: what to write so `channel` matches MM. Unit-tested without a DB."""
+    """Pure: what to write so `channel` matches MM. Unit-tested without a DB.
+
+    `off_when_sizes_out` (Deliveroo): a product on in MM whose every matched
+    size is out is wanted OFF rather than left to its sizes, and its sizes then
+    take no part in deciding a size shared with other products."""
     plan = ChannelPlan(channel=channel)
 
     def compare(item: PortalItem, want: bool, reason: str, until: datetime | None):
@@ -413,6 +444,7 @@ def plan_channel(
     # them resolved — one unmatched size and the answer is unknown.
     sizes_out: dict[str, bool] = {}
     sizes_unknown: set[str] = set()
+    size_untils: dict[str, list[datetime | None]] = defaultdict(list)
     for it in items:
         if it.kind != OPTION or it.parent_ref is None:
             continue
@@ -423,8 +455,11 @@ def plan_channel(
         sizes_out[it.parent_ref] = sizes_out.get(it.parent_ref, True) and (
             oid in desired.off_options
         )
+        size_untils[it.parent_ref].append(desired.until_options.get(oid))
 
     parent_pid: dict[str, uuid.UUID] = {}
+    #: Portal products wanted off because every size is out (`off_when_sizes_out`).
+    sized_out: set[str] = set()
     for it in items:
         if it.kind != PRODUCT:
             continue
@@ -433,6 +468,11 @@ def plan_channel(
             plan.unmapped.append(it)
             continue
         parent_pid[it.ref] = pid
+        every_size_out = bool(sizes_out.get(it.ref)) and it.ref not in sizes_unknown
+        if off_when_sizes_out and pid not in desired.off_products and every_size_out:
+            sized_out.add(it.ref)
+            compare(it, False, "every size out in MM", _earliest(size_untils[it.ref]))
+            continue
         if pid in desired.away_products:
             reason = "not sold at this branch (menu group scope)"
         elif pid in desired.off_products:
@@ -467,7 +507,7 @@ def plan_channel(
         untils: list[datetime | None] = []
         for it in carriers:
             pid = parent_pid.get(it.parent_ref or "")
-            if pid is None or pid in desired.off_products:
+            if pid is None or pid in desired.off_products or it.parent_ref in sized_out:
                 # Parent unmatched (reported above) or held off — the product
                 # being off is enough; its sizes are left as they are.
                 continue
@@ -681,20 +721,129 @@ def parse_keeta_shop_menu(payload: Any) -> list[PortalItem]:
     return items
 
 
-def parse_deliveroo_menu_items(raw: Any) -> list[PortalItem]:
-    """The worker's Deliveroo menu capture → products (report only). Pure."""
-    from app.services.aggregators.menu_readers import parse_deliveroo_menu
+def _norm(value: Any) -> str:
+    if isinstance(value, dict):
+        value = value.get("en") or ""
+    return " ".join(str(value or "").strip().lower().split())
+
+
+def parse_deliveroo_availability(
+    menu: Any, draft: Any
+) -> tuple[list[PortalItem], list[str]]:
+    """Deliveroo's live availability → items. Pure.
+
+    `menu` is the webrom `/rom/{id}/menu`: every product (in `top_level`
+    categories) and every choice (in the one non-top-level "Modifiers"
+    category) with its `status` — ACTIVE is on sale, UNAVAILABLE ("Sold out
+    today") and NOT_OFFERED ("Off the menu") are not. It does not say which
+    product offers which choice; the self-serve `draft` does (an ITEM's
+    `modifier_ids` → the modifier's `item_ids` → CHOICE items), matched to the
+    webrom items by name — the draft and the published menu share names, not
+    ids. A name that is not exactly one webrom item is noted, not guessed. A
+    choice's ref is its webrom id, so a choice shared by many products is one
+    ref with many carriers, which is what the planner's shared-ref rule needs.
+    """
+    products: dict[str, list[dict]] = defaultdict(list)
+    choices: dict[str, list[dict]] = defaultdict(list)
+    seen: set[tuple[str, bool]] = set()
+    cats = menu.get("categories") if isinstance(menu, dict) else None
+    for cat in cats or []:
+        if not isinstance(cat, dict):
+            continue
+        top = bool(cat.get("top_level", True))
+        for it in cat.get("items") or []:
+            if not isinstance(it, dict) or it.get("id") is None or not it.get("name"):
+                continue
+            key = (str(it["id"]), top)
+            if key in seen:  # one item listed in two categories
+                continue
+            seen.add(key)
+            (products if top else choices)[_norm(it["name"])].append(it)
+
+    def on(it: dict) -> bool:
+        return str(it.get("status") or "").upper() == "ACTIVE"
 
     items: list[PortalItem] = []
-    for cat in parse_deliveroo_menu(raw).categories:
-        for it in cat.items:
-            if it.external_id:
+    notes: list[str] = []
+    for group in products.values():
+        for p in group:
+            items.append(PortalItem(DELIVEROO, PRODUCT, str(p["id"]), p["name"], on(p)))
+
+    dmenu = (draft or {}).get("menu") if isinstance(draft, dict) else None
+    dmenu = dmenu if isinstance(dmenu, dict) else {}
+    ditems = {i.get("id"): i for i in dmenu.get("items") or [] if isinstance(i, dict)}
+    mods = {m.get("id"): m for m in dmenu.get("modifiers") or [] if isinstance(m, dict)}
+    carried: set[tuple[str, str]] = set()
+    for d in ditems.values():
+        if d.get("type") == "CHOICE" or not d.get("modifier_ids"):
+            continue
+        name = _norm(d.get("name"))
+        matches = products.get(name) or []
+        if len(matches) != 1:
+            if len(matches) > 1:
+                notes.append(f"{name!r} is {len(matches)} live items; sizes not read")
+            continue
+        parent = matches[0]
+        for mid in d.get("modifier_ids") or []:
+            mod = mods.get(mid) or {}
+            for cid in mod.get("item_ids") or []:
+                cname = _norm((ditems.get(cid) or {}).get("name"))
+                live = choices.get(cname) or []
+                if len(live) != 1:
+                    notes.append(
+                        f"{parent['name']} · {cname!r}: "
+                        + ("not on the live menu" if not live else "ambiguous")
+                    )
+                    continue
+                c = live[0]
+                if (str(parent["id"]), str(c["id"])) in carried:
+                    continue
+                carried.add((str(parent["id"]), str(c["id"])))
                 items.append(
                     PortalItem(
-                        DELIVEROO, PRODUCT, it.external_id, it.name, it.is_available
+                        DELIVEROO,
+                        OPTION,
+                        str(c["id"]),
+                        c["name"],
+                        on(c),
+                        parent_ref=str(parent["id"]),
+                        parent_name=parent["name"],
+                        group_ref=str(mid),
                     )
                 )
-    return items
+    return items, notes
+
+
+def deliveroo_unavailable_sets(menu: Any) -> tuple[set[str], set[str]]:
+    """Pure: the ids the webrom menu has as Sold out today and Off the menu."""
+    unavailable: set[str] = set()
+    not_offered: set[str] = set()
+    for cat in (menu or {}).get("categories") or []:
+        for it in (cat or {}).get("items") or []:
+            if not isinstance(it, dict) or it.get("id") is None:
+                continue
+            status = str(it.get("status") or "").upper()
+            if status == "UNAVAILABLE":
+                unavailable.add(str(it["id"]))
+            elif status == "NOT_OFFERED":
+                not_offered.add(str(it["id"]))
+    return unavailable, not_offered
+
+
+def deliveroo_target_sets(
+    menu: Any, changes: Iterable[Change]
+) -> tuple[list[str], list[str]]:
+    """Pure: the full (Sold out today, Off the menu) lists to PUT — the read's
+    own, with each change applied. On = out of both. Off = Sold out today when
+    MM has a back-in-stock time, else Off the menu (a standing hold, which
+    Deliveroo does not lift overnight); the next tick re-asserts either way."""
+    unavailable, not_offered = deliveroo_unavailable_sets(menu)
+    for c in changes:
+        unavailable.discard(c.ref)
+        not_offered.discard(c.ref)
+        if not c.available:
+            (unavailable if c.until is not None else not_offered).add(c.ref)
+    return sorted(unavailable), sorted(not_offered)
 
 
 # ── Writers (no DB session held) ──────────────────────────────────────────────
@@ -782,6 +931,28 @@ async def write_noon(plan: ChannelPlan, session: Any, outlet_code: str) -> None:
             plan.write_errors.extend(f"{c.describe()}: {exc}" for c in changes)
 
 
+async def write_deliveroo(
+    plan: ChannelPlan, session: Any, auth: tuple[str, str], menu: Any
+) -> None:
+    """One PUT of the outlet's whole unavailable list, built on this tick's read
+    (`menu`), so an item this loop does not plan keeps the state it has."""
+    from app.services.providers import deliveroo_provider as dp
+
+    restaurant_id, token = auth
+    unavailable, not_offered = deliveroo_target_sets(menu, plan.changes)
+    try:
+        await dp.provider.webrom_set_unavailable(
+            session,
+            restaurant_id,
+            token,
+            unavailable=unavailable,
+            not_offered=not_offered,
+        )
+        plan.applied.extend(c.describe() for c in plan.changes)
+    except Exception as exc:  # noqa: BLE001
+        plan.write_errors.extend(f"{c.describe()}: {exc}" for c in plan.changes)
+
+
 # ── One branch, one tick ──────────────────────────────────────────────────────
 
 
@@ -824,37 +995,41 @@ async def direct_portal_branches(db: AsyncSession) -> list[_BranchRef]:
 
 async def _load_session(db: AsyncSession, channel: str) -> Any:
     from app.services.aggregators.menu_readers import _session_for
-    from app.services.providers import careem_provider, noon_provider
+    from app.services.providers import (
+        careem_provider,
+        deliveroo_provider,
+        noon_provider,
+    )
 
-    provider = {CAREEM: careem_provider, NOON: noon_provider}[channel].provider
+    provider = {
+        CAREEM: careem_provider,
+        NOON: noon_provider,
+        DELIVEROO: deliveroo_provider,
+    }[channel].provider
     return await _session_for(db, channel, provider)
 
 
-async def _deliveroo_items(db: AsyncSession, rst_id: str | None) -> list[PortalItem]:
-    """Deliveroo from the worker's last menu capture, only if it is this
-    restaurant's (the capture is stored once, unkeyed — `store_worker_menu_and_hours`)."""
-    from app.models.catalog_sync import SNAPSHOT_MENU, AggregatorMenuSnapshot
+async def read_deliveroo(
+    session: Any, outlet_id: str
+) -> tuple[list[PortalItem], list[str], dict[str, Any]]:
+    """Deliveroo's live availability for one outlet: the webrom menu (statuses)
+    and the self-serve draft serving it (which product offers which size).
+    Returns the items, notes on what could not be matched, and what the writer
+    needs (`auth`, the `menu` read). Either read failing fails the channel —
+    without the draft every size is unknown, and nothing is written blind."""
+    from app.services.providers import deliveroo_provider as dp
 
-    snap = (
-        await db.execute(
-            select(AggregatorMenuSnapshot)
-            .where(
-                AggregatorMenuSnapshot.target == DELIVEROO,
-                AggregatorMenuSnapshot.kind == SNAPSHOT_MENU,
-            )
-            .order_by(AggregatorMenuSnapshot.fetched_at.desc().nullslast())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    raw = snap.raw if snap is not None else None
-    rst = (raw or {}).get("restaurant_id") or (raw or {}).get("rst_id")
-    if not raw or rst is None or str(rst) != str(rst_id):
-        # The capture is stored unkeyed and is normally another restaurant's;
-        # a report built from it would describe the wrong outlet.
+    rid, drn, token = await dp.provider.webrom_logon(session, outlet_id)
+    menu = await dp.provider.webrom_menu(session, rid, token)
+    draft = await dp.provider.selfserve_draft_for_branch(session, drn)
+    if draft is None:
         raise AggregatorUnavailableError(
-            "no Deliveroo menu capture keyed to this restaurant (report only)"
+            f"no Deliveroo self-serve draft serves branch {drn}"
         )
-    return parse_deliveroo_menu_items(raw)
+    items, notes = parse_deliveroo_availability(menu, draft)
+    if not any(it.kind == PRODUCT for it in items):
+        raise AggregatorUnavailableError("deliveroo live menu read back empty")
+    return items, notes, {"auth": (rid, token), "menu": menu}
 
 
 async def plan_branch(
@@ -866,20 +1041,14 @@ async def plan_branch(
     channels = [c for c in channels if c in ref.outlets]
     sessions: dict[str, Any] = {}
     errors: dict[str, str] = {}
-    deliveroo: list[PortalItem] | None = None
     # Phase 1 — sessions on a short session, then release it.
     async with SchedulerSessionFactory() as db:
         for ch in channels:
-            if ch in (CAREEM, NOON):
+            if ch in (CAREEM, NOON, DELIVEROO):
                 try:
                     sessions[ch] = await _load_session(db, ch)
                 except Exception as exc:  # noqa: BLE001
                     errors[ch] = f"session: {exc}"
-            elif ch == DELIVEROO:
-                try:
-                    deliveroo = await _deliveroo_items(db, ref.outlets[ch][2])
-                except AggregatorUnavailableError as exc:
-                    errors[ch] = str(exc)
 
     # Phase 2 — the portals' ACTUAL state, no DB session held.
     items: dict[str, list[PortalItem]] = {}
@@ -907,8 +1076,18 @@ async def plan_branch(
         except Exception as exc:  # noqa: BLE001
             items.pop(NOON, None)
             errors[NOON] = f"read: {exc}"
-    if deliveroo is not None:
-        items[DELIVEROO] = deliveroo
+    if DELIVEROO in sessions:
+        try:
+            (
+                items[DELIVEROO],
+                skipped[DELIVEROO],
+                context["deliveroo"],
+            ) = await read_deliveroo(
+                sessions[DELIVEROO], ref.outlets[DELIVEROO][2] or ""
+            )
+        except Exception as exc:  # noqa: BLE001
+            items.pop(DELIVEROO, None)
+            errors[DELIVEROO] = f"read: {exc}"
 
     # Phase 3 — match + desired, on a fresh short session.
     plans: list[ChannelPlan] = []
@@ -920,7 +1099,12 @@ async def plan_branch(
                 continue
             resolution = await resolve(db, ch, items[ch])
             plan = plan_channel(
-                ch, items[ch], resolution, desired, direction_off_only=off_only()
+                ch,
+                items[ch],
+                resolution,
+                desired,
+                direction_off_only=off_only(),
+                off_when_sizes_out=ch == DELIVEROO,
             )
             plan.skipped.extend(skipped.get(ch, []))
             plans.append(plan)
@@ -931,7 +1115,7 @@ async def apply_plans(plans: list[ChannelPlan], context: dict[str, Any]) -> None
     """Write the live channels' changes. No DB session held."""
     tokens = live_tokens()
     for plan in plans:
-        plan.live = plan.channel in tokens and plan.channel in (CAREEM, NOON)
+        plan.live = plan.channel in tokens and plan.channel in (CAREEM, NOON, DELIVEROO)
         if plan.error or not plan.changes or not plan.live:
             continue
         if plan.channel == CAREEM:
@@ -944,6 +1128,13 @@ async def apply_plans(plans: list[ChannelPlan], context: dict[str, Any]) -> None
             )
         elif plan.channel == NOON:
             await write_noon(plan, context["sessions"][NOON], context["noon_outlet"])
+        elif plan.channel == DELIVEROO:
+            await write_deliveroo(
+                plan,
+                context["sessions"][DELIVEROO],
+                context["deliveroo"]["auth"],
+                context["deliveroo"]["menu"],
+            )
 
 
 # ── Keeta: planned on the worker's own read ───────────────────────────────────
