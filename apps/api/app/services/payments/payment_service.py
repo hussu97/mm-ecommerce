@@ -1484,8 +1484,9 @@ async def _handle_refund(db: AsyncSession, order: Order, event: GatewayEvent) ->
     Stripe fires `charge.refunded` for a partial too. This used to move the
     order to REFUNDED either way, so knocking AED 5 off a damaged box marked the
     whole order refunded, dropped it out of the fulfilment views and told the
-    customer by email that their money was on its way back. A partial is now
-    recorded and reported, and the order keeps the status it had.
+    customer by email that all their money was on its way back. A partial is now
+    recorded, the customer is told the amount that went back, and the order
+    keeps the status it had.
 
     **Reached with the order row locked** (`_apply_event` takes it before
     touching any attempt). The admin refund route holds this row `FOR UPDATE`
@@ -1539,7 +1540,8 @@ async def _handle_refund(db: AsyncSession, order: Order, event: GatewayEvent) ->
     #: Whether anything had gone back on this order before this webhook. Our own
     #: refunds (the cancellation and admin paths) book the amount *before* the
     #: gateway's webhook arrives, and have already told the customer.
-    already_refunded = to_decimal(order.refunded_amount) > 0
+    refunded_before = to_decimal(order.refunded_amount)
+    already_refunded = refunded_before > 0
 
     if event.amount_refunded is not None:
         incoming = money(Decimal(event.amount_refunded) / 100)
@@ -1568,6 +1570,21 @@ async def _handle_refund(db: AsyncSession, order: Order, event: GatewayEvent) ->
             event.amount_captured,
             order.status,
         )
+        # Only money this webhook is the first to report. Our own refunds book
+        # the amount and tell the customer before their webhook lands, and
+        # `refund_id` does not always arrive to recognise them by (Stripe's
+        # newer API versions leave the refund list off the charge) — but the
+        # total then has not moved, and that is enough to stay quiet.
+        newly_refunded = money(to_decimal(order.refunded_amount) - refunded_before)
+        if newly_refunded > 0:
+            partial_response = await order_service.to_response(db, order)
+            await post_commit.defer(
+                db,
+                lambda: email_service.send_partial_refund_notification(
+                    partial_response, amount=newly_refunded
+                ),
+                name=f"partial-refund-email:{order.order_number}",
+            )
         return
 
     if order.status == OrderStatusEnum.REFUNDED:

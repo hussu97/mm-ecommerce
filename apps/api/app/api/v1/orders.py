@@ -830,8 +830,8 @@ async def refund_order_admin(
     The amount is capped at what is still refundable (the goods not yet returned)
     inside `issue_admin_refund`. When a refund brings that to zero the order is
     fully refunded and moves to `cancelled` — money-only, since the goods were
-    delivered — and the customer is emailed; a partial stays quiet, matching how
-    a partial refund has always been handled.
+    delivered. The customer is emailed either way: a partial names the amount of
+    this refund.
     """
     order = (
         await db.execute(
@@ -878,12 +878,15 @@ async def refund_order_admin(
     fully_refunded = remaining == 0
     order_response = await order_service.to_response(db, order)
 
-    # The customer hears about a full refund — the order is unwound and moved to
-    # cancelled — and not about a partial, which stays deliberately quiet (see the
-    # partial branch in `payment_service._handle_refund`). The funnel never
-    # raises, so awaiting it before the response is safe.
+    # Sent here rather than left to the gateway's webhook, which finds the refund
+    # already booked and stays quiet (see `payment_service._handle_refund`). The
+    # funnel never raises, so awaiting it before the response is safe.
     if fully_refunded:
         await email_service.send_refund_notification(order_response)
+    else:
+        await email_service.send_partial_refund_notification(
+            order_response, amount=result.amount
+        )
 
     await audit_service.log_action(
         db,

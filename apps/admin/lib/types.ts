@@ -384,6 +384,8 @@ export interface Order {
   payment_failure_message?: string | null;
   /** How much has been sent back to the card. Zero on almost every order. */
   refunded_amount: number;
+  /** When the first refund was recorded. Null when nothing was refunded. */
+  refunded_at?: string | null;
   notes: string | null;
   // The internal note is no longer on the order read (F-ORD-10); it comes from
   // the admin-only `/details` endpoint (OrderAdminDetails.admin_notes).

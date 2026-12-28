@@ -14,6 +14,7 @@ import html as html_lib
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 import pytest
 
@@ -516,6 +517,7 @@ async def test_a_counter_sale_is_turned_away_at_the_mailer_not_at_its_callers(se
     await email_service.send_order_cancelled(counter)
     await email_service.send_payment_failed(counter)
     await email_service.send_refund_notification(counter)
+    await email_service.send_partial_refund_notification(counter, amount=Decimal("5"))
     await email_service.send_owner_order_notification(counter)
     assert sent == []
 
@@ -773,9 +775,28 @@ async def test_the_note_is_written_in_arabic_for_an_arabic_order(sent):
 
 # ── the refund, inside the email that carries the bad news ────────────────────
 #
-# There is no "refund processed" email any more. These assert the three states
+# A cancellation has no separate "refund processed" email. These assert the three states
 # the merged block has, because the difference between them is what a customer
 # checks against a bank statement.
+
+
+async def test_a_partial_refund_names_the_slice_and_what_was_paid(sent):
+    """A figure to look for on the statement, and never the total as if it all
+    came back."""
+    order = _order(status=OrderStatusEnum.DELIVERED, refunded_amount=40.0)
+    await email_service.send_partial_refund_notification(order, amount=Decimal("26.00"))
+    html = body(sent[0])
+    assert sent[0]["subject"].startswith("Partial refund processed")
+    assert f"AED 26.00 of the AED {order.total:.2f} you paid" in html
+    assert f"refunded AED {order.total:.2f}" not in html
+
+
+async def test_a_full_refund_names_what_was_sent_not_the_order_total(sent):
+    """An admin's full refund keeps the delivery fee, so the two can differ."""
+    order = _order(status=OrderStatusEnum.CANCELLED, refunded_amount=199.0)
+    assert order.total != 199.0
+    await email_service.send_refund_notification(order)
+    assert "refunded AED 199.00 for order" in body(sent[0])
 
 
 async def test_a_cancelled_order_names_the_refund_it_actually_sent(sent):

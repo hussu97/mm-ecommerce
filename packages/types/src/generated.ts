@@ -7085,8 +7085,8 @@ export interface paths {
          *     The amount is capped at what is still refundable (the goods not yet returned)
          *     inside `issue_admin_refund`. When a refund brings that to zero the order is
          *     fully refunded and moves to `cancelled` — money-only, since the goods were
-         *     delivered — and the customer is emailed; a partial stays quiet, matching how
-         *     a partial refund has always been handled.
+         *     delivered. The customer is emailed either way: a partial names the amount of
+         *     this refund.
          */
         post: operations["refund_order_admin_api_v1_orders__order_number__refund_post"];
         delete?: never;
@@ -19878,6 +19878,8 @@ export interface components {
              * @default 0
              */
             refunded_amount: number;
+            /** Refunded At */
+            refunded_at?: string | null;
             /** Shipping Address Snapshot */
             shipping_address_snapshot: {
                 [key: string]: unknown;

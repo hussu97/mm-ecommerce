@@ -294,6 +294,20 @@ STRINGS: dict[str, dict[str, str]] = {
             "If it hasn't landed after ten working days, send us your order "
             "number and we'll chase it with the bank."
         ),
+        # ── partly refunded ───────────────────────────────────────────────────
+        #
+        # `amount` is this refund, not the running total: it is the line the
+        # customer will look for on their statement. Nothing here says what
+        # happens to the rest of the order, because a part-refund can follow a
+        # delivery or a cancellation and the sentence would be wrong for one.
+        "part_refund.subject": "Partial refund processed",
+        "part_refund.eyebrow": "Partial refund processed",
+        "part_refund.heading": "We've refunded part of your order.",
+        "part_refund.preheader": "AED {amount} is on its way back to your card.",
+        "part_refund.lead": (
+            "{name}, we've refunded AED {amount} of the AED {total} you paid for "
+            "order {order_number}. It's going back to the card you paid with."
+        ),
         # ── payment failed ────────────────────────────────────────────────────
         "failed.subject": "Payment didn't go through",
         "failed.eyebrow": "Payment unsuccessful",
@@ -615,6 +629,15 @@ STRINGS: dict[str, dict[str, str]] = {
         "refunded.footnote": (
             "إن لم يصلك المبلغ بعد عشرة أيام عمل، أرسل لنا رقم طلبك وسنتابع "
             "الأمر مع البنك."
+        ),
+        # ── partly refunded ───────────────────────────────────────────────────
+        "part_refund.subject": "تمت إعادة جزء من المبلغ",
+        "part_refund.eyebrow": "تمت إعادة جزء من المبلغ",
+        "part_refund.heading": "أعدنا إليك جزءاً من مبلغ طلبك.",
+        "part_refund.preheader": "مبلغ {amount} درهم في طريقه إلى بطاقتك.",
+        "part_refund.lead": (
+            "{name}، أعدنا مبلغ AED {amount} من أصل AED {total} دفعتها عن الطلب "
+            "{order_number}. سيعود المبلغ إلى البطاقة التي دفعت بها."
         ),
         # ── payment failed ────────────────────────────────────────────────────
         "failed.subject": "لم تتم عملية الدفع",

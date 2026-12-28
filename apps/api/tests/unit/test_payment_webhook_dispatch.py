@@ -101,6 +101,7 @@ def wired(monkeypatch, order):
         owner=AsyncMock(),
         failed=AsyncMock(),
         refund=AsyncMock(),
+        partial_refund=AsyncMock(),
         inventory_acceptance=inventory_acceptance,
     )
     monkeypatch.setattr(
@@ -116,6 +117,11 @@ def wired(monkeypatch, order):
     )
     monkeypatch.setattr(
         payment_service.email_service, "send_refund_notification", sent.refund
+    )
+    monkeypatch.setattr(
+        payment_service.email_service,
+        "send_partial_refund_notification",
+        sent.partial_refund,
     )
     return sent
 
@@ -389,8 +395,8 @@ async def test_a_late_cancel_does_not_unsettle_a_paid_attempt(
 async def test_a_partial_refund_leaves_the_order_alone(db, order, wired, monkeypatch):
     """
     Knocking AED 5 off a damaged box used to mark the whole order refunded, drop
-    it out of the fulfilment views, and email the customer that their money was
-    on its way back.
+    it out of the fulfilment views, and email the customer that all their money
+    was on its way back. They are told the AED 5 instead.
     """
     order.status = OrderStatusEnum.CONFIRMED
     _register(
@@ -408,6 +414,62 @@ async def test_a_partial_refund_leaves_the_order_alone(db, order, wired, monkeyp
     await payment_service.handle_webhook(db, "stripe", b"{}", {})
 
     assert order.status == OrderStatusEnum.CONFIRMED
+    assert order.refunded_amount == Decimal("5.00")
+    wired.refund.assert_not_awaited()
+    wired.partial_refund.assert_awaited_once()
+    assert wired.partial_refund.await_args.kwargs["amount"] == Decimal("5.00")
+
+
+async def test_a_second_partial_refund_names_only_what_it_sent(
+    db, order, wired, monkeypatch
+):
+    """Stripe reports the running total; the customer's statement shows the slice."""
+    order.status = OrderStatusEnum.DELIVERED
+    order.refunded_amount = Decimal("5.00")
+    _register(
+        monkeypatch,
+        "stripe",
+        _event(
+            PaymentEventType.REFUNDED,
+            order_number="MM-20260808-001",
+            amount_refunded=1700,
+            amount_captured=12500,
+            fully_refunded=False,
+        ),
+    )
+
+    await payment_service.handle_webhook(db, "stripe", b"{}", {})
+
+    assert order.refunded_amount == Decimal("17.00")
+    assert wired.partial_refund.await_args.kwargs["amount"] == Decimal("12.00")
+
+
+async def test_the_webhook_for_our_own_partial_refund_sends_no_second_email(
+    db, order, wired, monkeypatch
+):
+    """
+    The admin refund already booked the amount and told the customer. Stripe's
+    newer API versions leave the refund list off the charge, so there is no
+    `refund_id` to recognise it by — the unmoved total has to be enough.
+    """
+    order.status = OrderStatusEnum.DELIVERED
+    order.refunded_amount = Decimal("26.00")
+    _register(
+        monkeypatch,
+        "stripe",
+        _event(
+            PaymentEventType.REFUNDED,
+            order_number="MM-20260808-001",
+            amount_refunded=2600,
+            amount_captured=12500,
+            fully_refunded=False,
+        ),
+    )
+
+    await payment_service.handle_webhook(db, "stripe", b"{}", {})
+
+    assert order.refunded_amount == Decimal("26.00")
+    wired.partial_refund.assert_not_awaited()
     wired.refund.assert_not_awaited()
 
 

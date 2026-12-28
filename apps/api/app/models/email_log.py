@@ -57,6 +57,11 @@ class EmailTemplate(enum.StrEnum):
     ORDER_UNDELIVERED = ("order_undelivered", "Order Undelivered", True)
     ORDER_CANCELLED = ("order_cancelled", "Order Cancelled", True)
     ORDER_REFUNDED = ("order_refunded", "Order Refunded", True)
+    ORDER_PARTIALLY_REFUNDED = (
+        "order_partially_refunded",
+        "Order Partially Refunded",
+        True,
+    )
     #: A checkout started and never paid (an order exists, at `created`).
     ABANDONED_CART = ("abandoned_cart", "Abandoned Checkout", True)
     #: A basket filled and never taken to checkout (no order yet).

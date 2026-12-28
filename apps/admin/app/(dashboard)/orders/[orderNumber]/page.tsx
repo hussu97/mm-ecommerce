@@ -1109,6 +1109,24 @@ export default function OrderDetailPage() {
                 <dd className="text-gray-700 capitalize">{order.payment_provider ?? '—'}</dd>
               </div>
             )}
+            {/* Money sent back, however it was sent: from this page, on a
+                cancellation, or by hand in the gateway's dashboard. A partial
+                refund leaves the order delivered, so without this line nothing
+                in this card says it happened. `refunded_at` is the first
+                refund's date, hence the wording. */}
+            {Number(order.refunded_amount ?? 0) > 0 && (
+              <div className="flex justify-between gap-4">
+                <dt className="text-gray-500 shrink-0">Refunded</dt>
+                <dd className="text-red-700 text-right">
+                  {formatCurrency(order.refunded_amount)} of {formatCurrency(order.total)}
+                  {order.refunded_at && (
+                    <span className="block text-gray-500">
+                      First refund {formatDateTime(order.refunded_at)}
+                    </span>
+                  )}
+                </dd>
+              </div>
+            )}
             {order.promo_code_used && (
               <div className="flex justify-between">
                 <dt className="text-gray-500">Promo</dt>

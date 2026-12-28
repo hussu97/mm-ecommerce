@@ -13,6 +13,8 @@ import html as html_lib
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from functools import partial
 
 import pytest
 
@@ -351,6 +353,12 @@ async def test_every_template_renders_in_arabic(sent):
             {"status": OrderStatusEnum.REFUNDED, "stage": "settled"},
         ),
         (
+            partial(
+                email_service.send_partial_refund_notification, amount=Decimal("26.00")
+            ),
+            {"status": OrderStatusEnum.DELIVERED, "stage": "delivered"},
+        ),
+        (
             email_service.send_payment_failed,
             {"status": OrderStatusEnum.PAYMENT_FAILED, "stage": "settled"},
         ),
@@ -365,7 +373,7 @@ async def test_every_template_renders_in_arabic(sent):
         # No key leaked through as a raw identifier.
         assert not re.search(
             r"\b(confirmation|packed|otw|delivered|cancelled|"
-            r"refunded|failed|undelivered|totals|estimate|step)\."
+            r"refunded|part_refund|failed|undelivered|totals|estimate|step)\."
             r"[a-z_]+\b",
             html,
         ), message["subject"]

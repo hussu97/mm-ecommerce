@@ -322,6 +322,8 @@ class OrderResponse(BaseModel):
     #: and not yet flushed reads None — and the confirmation email is rendered
     #: from exactly such an object, inside the same request that created it.
     refunded_amount: float = 0
+    #: When the *first* of those refunds was recorded. Null when nothing was.
+    refunded_at: datetime | None = None
     vat_rate: float
     vat_amount: float
     total_excl_vat: float

@@ -87,6 +87,7 @@ __all__ = [
     "send_owner_order_notification",
     "send_password_reset",
     "send_payment_failed",
+    "send_partial_refund_notification",
     "send_refund_notification",
     "send_welcome",
 ]
@@ -1799,10 +1800,30 @@ async def send_payment_failed(order: OrderResponse) -> None:
 
 
 async def send_refund_notification(order: OrderResponse) -> None:
+    """The order was refunded in full.
+
+    Names everything sent back rather than the order's total: an admin's full
+    refund keeps the delivery fee, so the two can differ. The total is only the
+    fallback for a gateway that reported a refund without a figure.
+    """
     await _send_order_email(
         order,
         template="order_refunded.html",
         subject=_subject("refunded.subject", order),
+        refund_amount=_money(order.refunded_amount or order.total),
+    )
+
+
+async def send_partial_refund_notification(
+    order: OrderResponse, *, amount: Decimal
+) -> None:
+    """Part of the order's money went back. `amount` is this refund alone — the
+    line the customer will see on their statement — not the running total."""
+    await _send_order_email(
+        order,
+        template="order_partially_refunded.html",
+        subject=_subject("part_refund.subject", order),
+        refund_amount=_money(amount),
     )
 
 
