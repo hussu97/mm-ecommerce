@@ -966,3 +966,207 @@ async def test_enqueue_does_not_requeue_an_order_already_out_with_a_driver():
 
     assert result is delivery
     assert delivery.next_attempt_at is None
+
+
+# ── a zone priced between noon Send and a Slider bike ─────────────────────────
+#
+# MM-20261229-001: a Slider zone (`Sharjah · Al Khan`, noon Send its alternate).
+# noon Send was cheaper at checkout, so the row said `noon_send`; noon answered
+# one booking with a 403; the dispatcher read the row, saw "a noon Send zone" and
+# booked Lalamove at AED 22 without ever asking the courier the zone is named for.
+
+NOON_403 = "noon Send: noon Send returned 403 with an unreadable body"
+
+
+class _ZoneDb(_Db):
+    """`_Db`, plus the map's answer for this kitchen in this zone."""
+
+    def __init__(self, delivery, zone_row):
+        super().__init__(delivery)
+        self.zone_row = zone_row
+
+    async def execute(self, stmt):
+        columns = [c.get("name") for c in stmt.column_descriptions]
+        if columns == ["fulfilment_provider", "alternate_providers"]:
+            return SimpleNamespace(first=lambda: self.zone_row)
+        return await super().execute(stmt)
+
+
+AL_KHAN = ("slider_bike", ["noon_send", "lalamove"])
+AL_BARSHA = ("noon_send", ["slider_bike", "lalamove"])
+
+
+def _pair_delivery(provider="noon_send", zone="Sharjah · Al Khan") -> OrderDelivery:
+    delivery = _delivery(provider)
+    delivery.zone_name = zone
+    delivery.polygon_id = uuid.uuid4()
+    return delivery
+
+
+def _pair_order():
+    return _order(branch_id=uuid.uuid4())
+
+
+@pytest.fixture
+def pair(monkeypatch, slider_ready, slider_spies):
+    """noon Send refuses the way it did that evening. Slider and Lalamove work."""
+
+    async def refused(db, order):
+        slider_spies.append("noon_send")
+        db.delivery.last_error = NOON_403
+        return db.delivery
+
+    monkeypatch.setattr(courier_service.noon_send_service, "dispatch_order", refused)
+    return slider_spies
+
+
+def _refusing_slider(monkeypatch, calls, error="Slider: outside the service area"):
+    async def refused(db, order):
+        # The vehicle is read off the row, so the row must already say bike.
+        assert db.delivery.provider == "slider_bike"
+        calls.append("slider")
+        db.delivery.last_error = error
+        return db.delivery
+
+    monkeypatch.setattr(courier_service.slider_service, "dispatch_order", refused)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("zone_row", [AL_KHAN, AL_BARSHA])
+async def test_a_noon_send_refusal_goes_to_the_slider_bike_before_lalamove(
+    pair, zone_row
+):
+    """The incident, whichever of the two the map names first."""
+    result = await courier_service.dispatch(
+        _ZoneDb(_pair_delivery(), zone_row), _pair_order()
+    )
+
+    assert pair == ["noon_send", "slider"]
+    assert result.courier_order_id == "SLD-4820193"
+    assert result.fallback_reason == NOON_403
+    assert not result.needs_attention
+    # Nobody moved this by hand, so it must not wear the "moved from" badge.
+    assert result.original_provider is None
+
+
+@pytest.mark.asyncio
+async def test_out_of_range_for_noon_send_also_goes_to_the_slider_bike(
+    pair, monkeypatch
+):
+    async def too_far(db, order):
+        return False, "past noon Send's 20 km limit"
+
+    monkeypatch.setattr(courier_service.noon_send_service, "may_serve", too_far)
+    result = await courier_service.dispatch(
+        _ZoneDb(_pair_delivery(), AL_KHAN), _pair_order()
+    )
+    assert pair == ["slider"]
+    assert result.fallback_reason == "past noon Send's 20 km limit"
+
+
+@pytest.mark.asyncio
+async def test_both_refusing_reaches_lalamove_with_both_reasons(pair, monkeypatch):
+    _refusing_slider(monkeypatch, pair)
+    result = await courier_service.dispatch(
+        _ZoneDb(_pair_delivery(), AL_KHAN), _pair_order()
+    )
+
+    assert pair == ["noon_send", "slider", "lalamove"]
+    assert result.provider == "lalamove"
+    assert result.fallback_reason == f"{NOON_403}; Slider: outside the service area"
+    assert not result.needs_attention
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "zone, zone_row",
+    [("Sharjah · Al Khan", AL_KHAN), ("Dubai · Al Barsha", AL_BARSHA)],
+)
+async def test_slider_refusing_first_tries_noon_send_and_never_slider_again(
+    pair, monkeypatch, zone, zone_row
+):
+    """The same rule from the other end, and no loop back to Slider. Outside
+    Sharjah this used to skip noon Send even in a zone the map gives to noon."""
+    _refusing_slider(monkeypatch, pair)
+    result = await courier_service.dispatch(
+        _ZoneDb(_pair_delivery("slider_bike", zone), zone_row), _pair_order()
+    )
+    assert pair == ["slider", "noon_send", "lalamove"]
+    assert result.provider == "lalamove"
+
+
+@pytest.mark.asyncio
+async def test_an_unconfirmed_slider_stand_in_is_held_not_doubled(pair, monkeypatch):
+    """MM-20261031-003 must not come back by this route: a create Slider never
+    answered may have a rider on it, so Lalamove is not booked on top."""
+
+    async def unconfirmed(db, order):
+        pair.append("slider")
+        db.delivery.courier_status = (
+            courier_service.slider_service.AWAITING_CONFIRMATION
+        )
+        db.delivery.last_error = "Slider did not confirm the booking"
+        return db.delivery
+
+    monkeypatch.setattr(courier_service.slider_service, "dispatch_order", unconfirmed)
+    db = _ZoneDb(_pair_delivery(), AL_KHAN)
+    order = _pair_order()
+    result = await courier_service.dispatch(db, order)
+
+    assert pair == ["noon_send", "slider"]
+    assert result.provider == "slider_bike"
+    assert result.needs_attention
+
+    await courier_service.dispatch(db, order)
+    assert pair == ["noon_send", "slider"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "zone_row",
+    [
+        # noon Send's alone: no bike reaches it.
+        ("noon_send", ["lalamove"]),
+        # This kitchen does not serve the zone, so the map has no answer.
+        None,
+    ],
+)
+async def test_a_zone_slider_does_not_share_still_goes_to_lalamove(pair, zone_row):
+    result = await courier_service.dispatch(
+        _ZoneDb(_pair_delivery(), zone_row), _pair_order()
+    )
+    assert pair == ["noon_send", "lalamove"]
+    assert result.fallback_reason == NOON_403
+
+
+@pytest.mark.asyncio
+async def test_an_order_moved_by_hand_is_not_handed_back_to_slider(pair):
+    """Somebody moved this off Slider. A noon Send refusal is not permission to
+    undo that."""
+    delivery = _pair_delivery()
+    delivery.original_provider = "slider_bike"
+    await courier_service.dispatch(_ZoneDb(delivery, AL_KHAN), _pair_order())
+    assert pair == ["noon_send", "lalamove"]
+
+
+@pytest.mark.asyncio
+async def test_an_unconfigured_slider_is_skipped(pair, monkeypatch):
+    monkeypatch.setattr(settings, "SLIDER_API_KEY", "")
+    await courier_service.dispatch(_ZoneDb(_pair_delivery(), AL_KHAN), _pair_order())
+    assert pair == ["noon_send", "lalamove"]
+
+
+@pytest.mark.asyncio
+async def test_the_fallback_log_names_the_zones_own_courier(pair, monkeypatch, caplog):
+    """The line said "is in a noon_send zone" about a Slider zone, which sent the
+    first reading of the incident the wrong way."""
+    alerts: list[dict] = []
+    monkeypatch.setattr(
+        courier_service, "capture_issue", lambda message, **kw: alerts.append(kw)
+    )
+    with caplog.at_level("INFO", logger=courier_service.__name__):
+        await courier_service.dispatch(
+            _ZoneDb(_pair_delivery(), AL_KHAN), _pair_order()
+        )
+    assert "was for noon_send (zone courier: slider_bike)" in caplog.text
+    assert [a["tags"]["map_provider"] for a in alerts] == ["slider_bike"]

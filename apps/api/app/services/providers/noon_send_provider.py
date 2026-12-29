@@ -25,7 +25,9 @@ nothing else, so there is no body to verify.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -53,6 +55,11 @@ HOSTS = {
 #: Errors worth trying again — a fleet service that is briefly unreachable
 #: should not fail a dispatch, and a 429 is a queue, not a refusal.
 _RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+#: How long a booking waits before its one retry of a blocked call. Long enough
+#: to be a different moment from the refusal, short enough for the admin's
+#: Dispatch button, which waits on it.
+_BLOCKED_RETRY_SECONDS = 2.0
 
 #: Substrings that mean "we cannot carry this one", as opposed to "something
 #: went wrong". Matched against the message because the API returns FastAPI
@@ -192,7 +199,16 @@ class NoonSendClient:
         idempotency_key: str | None = None,
         timeout: float | None = None,
         attempts: int = 2,
+        retry_blocked: bool = False,
     ) -> Any:
+        """
+        One request, with its retries.
+
+        `retry_blocked` also retries a 403 noon's API did not write itself (see
+        `_is_blocked`), after a pause. Off by default because the pause is only
+        worth it for a booking: the limits lookup runs inside checkout's quote
+        and already has a fallback.
+        """
         config = self.config
         if not config.api_key:
             raise NoonSendError("noon Send is not configured")
@@ -228,6 +244,15 @@ class NoonSendClient:
                     f"noon Send returned {response.status_code}",
                     status=response.status_code,
                 )
+                continue
+
+            if retry_blocked and _is_blocked(response) and attempt + 1 < attempts:
+                logger.warning(
+                    "%s; retrying in %.0fs",
+                    _describe_unreadable(response),
+                    _BLOCKED_RETRY_SECONDS,
+                )
+                await asyncio.sleep(_BLOCKED_RETRY_SECONDS)
                 continue
 
             return _unwrap(response)
@@ -299,7 +324,9 @@ class NoonSendClient:
                 "POST",
                 "/public/v1/create-task",
                 json_body=body,
+                # Safe to repeat: the key makes a second create the same task.
                 idempotency_key=idempotency_key or order_reference,
+                retry_blocked=True,
             )
             or {}
         )
@@ -406,6 +433,44 @@ class NoonSendClient:
         return (result or {}).get("pickup_points") or []
 
 
+def _is_blocked(response: httpx.Response) -> bool:
+    """
+    A 403 from something in front of noon Send rather than from noon Send.
+
+    Their API refuses in JSON, a bad key included (401). A 403 that is not JSON
+    says nothing about the order or the key: on MM-20261229-001 every call got
+    one within a second, and the same key was answering normally an hour later.
+    """
+    if response.status_code != 403:
+        return False
+    try:
+        response.json()
+    except ValueError:
+        return True
+    return False
+
+
+def _describe_unreadable(response: httpx.Response) -> str:
+    """
+    One line on a refusal that is not JSON: who answered, and what it said.
+
+    Kept because without it there is nothing to take to noon. The body is
+    usually an HTML page, so tags are dropped and it is cut to a readable length.
+    """
+    source = ", ".join(
+        value
+        for name in ("server", "content-type")
+        if (value := response.headers.get(name))
+    )
+    text = re.sub(r"<(script|style)\b.*?</\1>", " ", response.text, flags=re.S | re.I)
+    text = " ".join(re.sub(r"<[^>]+>", " ", text).split())[:200]
+    return (
+        f"noon Send returned {response.status_code} with an unreadable body"
+        + (f" ({source})" if source else "")
+        + (f": {text}" if text else "")
+    )
+
+
 def _unwrap(response: httpx.Response) -> Any:
     """
     The body, or a `NoonSendError` carrying whatever they said went wrong.
@@ -427,10 +492,9 @@ def _unwrap(response: httpx.Response) -> Any:
     except ValueError:
         if response.is_success:
             return None
-        raise NoonSendError(
-            f"noon Send returned {response.status_code} with an unreadable body",
-            status=response.status_code,
-        ) from None
+        message = _describe_unreadable(response)
+        logger.warning(message)
+        raise NoonSendError(message, status=response.status_code) from None
 
     if response.is_success:
         # Some endpoints wrap the answer in `data`, some do not.

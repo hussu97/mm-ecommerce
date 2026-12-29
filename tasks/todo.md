@@ -1,3 +1,17 @@
+# MM-20261229-001: noon Send 403 went to Lalamove, Slider never asked — 2026-12-29
+
+- [x] RCA: Slider zone, noon Send won the checkout comparison, one non-JSON 403,
+      dispatcher fell back off the row instead of the map
+- [x] `_zone_couriers`: in a noon Send / Slider-bike zone each is the other's first
+      stand-in, ahead of Lalamove, both directions, no loop; hand-moved orders excluded
+- [x] One retry (after 2s, same idempotency key) of a booking blocked by a non-JSON 403
+- [x] Keep noon's response (server, type, text) in `fallback_reason` and the log
+- [x] `order_deliveries.quote_comparison` (migration 339): both checkout quotes
+- [x] Fallback log and Sentry tag name the map's courier as well as the row's
+- [x] Tests: routing, comparison, provider, zone query on Postgres
+
+Not known: why noon's edge returned 403. The next one will be on the row.
+
 # Melting Moments MCP (admin + POS) — 2026-12-12
 
 Ask: an MCP server with every ability the admin console has, plus the POS API;

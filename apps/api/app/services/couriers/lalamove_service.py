@@ -262,6 +262,9 @@ class Estimate:
     currency: str
     distance_m: int | None
     quotation_id: str | None
+    #: What each courier answered, when this price won a comparison. See
+    #: `OrderDelivery.quote_comparison`.
+    comparison: dict[str, Any] | None = None
 
 
 #: Checkout re-quotes whenever the pin or the basket moves, and the basket does
@@ -468,6 +471,7 @@ async def record_order_delivery(
         delivery.quoted_distance_m = estimate.distance_m
         delivery.quotation_id = estimate.quotation_id
         delivery.quoted_at = datetime.now(timezone.utc)
+        delivery.quote_comparison = estimate.comparison
     # The estimate the shopper's own basket collected a moment ago, carried
     # across rather than re-quoted: it is the number that described this order.
     elif cart is not None and cart.delivery_quote_cost is not None:

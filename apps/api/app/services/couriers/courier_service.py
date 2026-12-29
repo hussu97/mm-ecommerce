@@ -18,7 +18,8 @@ again.
 One thing still stands between a `noon_send` zone and an actual noon Send task.
 *The fallback.* noon Send caps a run at 15 km, cannot cross an emirate boundary,
 and can simply have nobody free. Any of those is a refusal, and a refusal must
-not strand a paid, packed order — so it books Lalamove instead and records why.
+not strand a paid, packed order — so it books somebody else and records why:
+the Slider bike first where the zone is priced between the two, then Lalamove.
 The reverse does not apply: a Lalamove zone is never handed to noon Send,
 because noon Send probably cannot reach it.
 
@@ -31,8 +32,8 @@ the only thing that let a real order reach Slider's fleet. That list is gone.
 One thing still stands between a `slider` zone and a Slider task, and it is the
 same fallback the others have: an absent credential, or a refusal at booking,
 must not strand a paid, packed order — so it drops to whoever carried that
-ground before Slider, noon Send inside Sharjah and Lalamove outside it, and
-records why.
+ground before Slider, noon Send inside Sharjah (and anywhere the zone is priced
+between the two) and Lalamove outside it, and records why.
 
 Third-party zones fall through everything here untouched, exactly as before.
 """
@@ -42,6 +43,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import inspect as sa_inspect
@@ -54,6 +56,7 @@ from app.core.alerting import capture_issue
 from app.models.delivery_polygon import FulfilmentProviderEnum
 from app.models.order import Order, OrderStatusEnum
 from app.models.order_delivery import OrderDelivery, is_failed
+from app.models.polygon_branch_fulfilment import PolygonBranchFulfilment
 from app.services import branch_holiday_service, branch_hours_service
 from app.services.couriers import lalamove_service, noon_send_service, slider_service
 
@@ -161,9 +164,10 @@ FALLBACKS: dict[str, tuple[str, ...]] = {
     # automatic fallback the dispatcher takes on its own.)
     SLIDER_BIKE: (NOON_SEND, LALAMOVE),
     SLIDER_CAR: (NOON_SEND, LALAMOVE),
-    # The long-standing one: noon Send cap a run at 20 km, cannot cross an
-    # emirate boundary, and can simply have nobody free.
-    NOON_SEND: (LALAMOVE,),
+    # noon Send cap a run at 20 km, cannot cross an emirate boundary, and can
+    # simply have nobody free. The Slider bike comes first only in a zone priced
+    # between the two (`_zone_couriers`); anywhere else it is Lalamove.
+    NOON_SEND: (SLIDER_BIKE, LALAMOVE),
 }
 
 
@@ -303,8 +307,8 @@ async def dispatch(
     **This is also the one place that records whether it worked.** The provider
     modules write `last_error` and know nothing about retries; the ladder is
     applied here, once, on the way out — so a rung cannot be skipped by whichever
-    of the two providers happened to answer, and the noon Send → Lalamove
-    fallback counts as the single attempt it is rather than two.
+    provider happened to answer, and a fallback (noon Send → Slider → Lalamove
+    included) counts as the single attempt it is rather than several.
 
     **And the one place that serialises two dispatches of the same order.** The
     row is read `FOR UPDATE` (F-COU-3): the admin Dispatch button took no lock,
@@ -419,6 +423,7 @@ def _note_auto_fallback(
     zone_provider: str | None,
     carrier: str,
     reason: str | None,
+    map_provider: str | None = None,
 ) -> None:
     """Record and raise the alarm that automatic dispatch left the zone's courier.
 
@@ -435,12 +440,17 @@ def _note_auto_fallback(
     alone was an INFO nobody reads. The fingerprint groups a recurring condition
     into one alertable issue rather than one event per order — "Slider is falling
     back to Lalamove" is the thing worth waking up for.
+
+    `zone_provider` is the courier that refused, read off the row; in a zone
+    priced between two couriers that is whichever won, not necessarily the one
+    the map names. `map_provider` is the map's, so the log can say both.
     """
     delivery.fallback_reason = reason
     logger.info(
-        "Order %s is in a %s zone and is going by %s: %s",
+        "Order %s was for %s (zone courier: %s) and is going by %s: %s",
         order.order_number,
         zone_provider,
+        map_provider or zone_provider,
         carrier,
         reason,
     )
@@ -451,6 +461,7 @@ def _note_auto_fallback(
         tags={
             "order_number": order.order_number,
             "zone_provider": zone_provider or "",
+            "map_provider": map_provider or zone_provider or "",
             "carrier": carrier,
         },
     )
@@ -485,6 +496,75 @@ def _flip_provider(delivery: OrderDelivery, new_provider: str) -> None:
     delivery.provider = new_provider
 
 
+@dataclass(frozen=True)
+class ZoneCouriers:
+    """What the map says about who serves a zone, from this order's kitchen."""
+
+    provider: str | None = None
+    #: Priced between noon Send and a Slider bike, so each is the other's first
+    #: stand-in, ahead of Lalamove.
+    compares_pair: bool = False
+
+
+async def _zone_couriers(
+    db: AsyncSession, order: Order, delivery: OrderDelivery
+) -> ZoneCouriers:
+    """
+    The couriers this order's zone names, from the kitchen that is making it.
+
+    The row cannot answer this: `delivery.provider` is whoever *won* the checkout
+    comparison, so a Slider zone that noon Send priced lower reads as noon's. Per
+    kitchen rather than off the polygon, because a second kitchen's run to the
+    same zone has its own courier and its own alternates.
+
+    An order a person has moved (`original_provider`) never reports a pair. They
+    may have moved it off the very courier the pair would hand it back to.
+    """
+    if delivery.polygon_id is None or order.branch_id is None:
+        return ZoneCouriers()
+    row = (
+        await db.execute(
+            select(
+                PolygonBranchFulfilment.fulfilment_provider,
+                PolygonBranchFulfilment.alternate_providers,
+            ).where(
+                PolygonBranchFulfilment.polygon_id == delivery.polygon_id,
+                PolygonBranchFulfilment.branch_id == order.branch_id,
+            )
+        )
+    ).first()
+    if row is None:
+        return ZoneCouriers()
+    provider, alternates = row
+    return ZoneCouriers(
+        provider=provider,
+        compares_pair=(
+            delivery.original_provider is None
+            and comparison_candidates(provider, alternates) is not None
+        ),
+    )
+
+
+async def _try_slider(
+    db: AsyncSession, order: Order
+) -> tuple[OrderDelivery | None, str | None]:
+    """Offer the order to Slider: `(row, None)` if they have it, else `(None, why)`.
+
+    "Have it" includes a create they never confirmed. No answer is not a no
+    (MM-20261031-003): Slider created that delivery three seconds before our wait
+    ran out, and falling through booked Lalamove on top of it.
+    """
+    allowed, refusal = await slider_service.may_serve(db, order)
+    if not allowed:
+        return None, refusal
+    result = await slider_service.dispatch_order(db, order)
+    if result is None:
+        return None, "Slider failed"
+    if result.courier_order_id or slider_service.is_awaiting_confirmation(result):
+        return result, None
+    return None, result.last_error or "Slider failed"
+
+
 async def _dispatch_once(
     db: AsyncSession, order: Order, delivery: OrderDelivery
 ) -> OrderDelivery | None:
@@ -514,25 +594,24 @@ async def _dispatch_once(
     # only if this attempt actually falls back.
     delivery.fallback_reason = None
     carrier, gated = carrier_for(order, delivery)
+    # What the map says about this zone, read only once somebody has refused.
+    zone: ZoneCouriers | None = None
+    slider_refused = False
 
     if carrier in SLIDER_PROVIDERS:
-        allowed, refusal = await slider_service.may_serve(db, order)
-        if allowed:
-            result = await slider_service.dispatch_order(db, order)
-            if result is not None and (
-                result.courier_order_id
-                # No answer is not a no (MM-20261031-003): Slider created the
-                # delivery three seconds before our wait ran out, and falling
-                # through here booked Lalamove on top of it.
-                or slider_service.is_awaiting_confirmation(result)
-            ):
-                return result
-            refusal = result.last_error if result is not None else "Slider failed"
+        booked, gated = await _try_slider(db, order)
+        if booked is not None:
+            return booked
+        slider_refused = True
+        zone = await _zone_couriers(db, order, delivery)
         # Slider publishes no serviceability endpoint, so an address outside
         # their area is only ever discovered here. Falling through rather than
         # reporting it is what stops that discovery stranding a paid order.
-        carrier = NOON_SEND if _was_noon_send_ground(order, delivery) else LALAMOVE
-        gated = refusal
+        carrier = (
+            NOON_SEND
+            if zone.compares_pair or _was_noon_send_ground(order, delivery)
+            else LALAMOVE
+        )
 
     if gated is not None:
         # A swap the zone did not choose. The reason goes to the log and **not**
@@ -563,6 +642,7 @@ async def _dispatch_once(
             zone_provider=delivery.provider,
             carrier=carrier,
             reason=gated,
+            map_provider=zone.provider if zone else None,
         )
         # Clears any dead booking the zone's own courier left on the row before
         # the courier changes (F-COU-7) — otherwise the new courier's dispatch
@@ -585,6 +665,31 @@ async def _dispatch_once(
         else:
             reason = out_of_range
 
+    zone = zone or await _zone_couriers(db, order, delivery)
+
+    # A zone priced between noon Send and a Slider bike has a second courier who
+    # serves this ground, and noon Send having won on price does not change that.
+    # Asked before Lalamove, unless Slider has already refused this attempt.
+    # MM-20261229-001: a Slider zone, noon Send AED 2 cheaper that evening, one
+    # 403 from noon — and the order went to Lalamove with Slider never asked.
+    if zone.compares_pair and not slider_refused and slider_service.is_enabled():
+        _note_auto_fallback(
+            order,
+            delivery,
+            zone_provider=NOON_SEND,
+            carrier=SLIDER_BIKE,
+            reason=reason,
+            map_provider=zone.provider,
+        )
+        # Before the booking, not after: `slider_service` reads the vehicle off
+        # the row, and a create nobody confirmed is only held for Slider's push
+        # when the row says it is Slider's.
+        _flip_provider(delivery, SLIDER_BIKE)
+        booked, refusal = await _try_slider(db, order)
+        if booked is not None:
+            return booked
+        reason = f"{reason}; {refusal}"
+
     # Either noon Send would not take it or was not allowed to. The order still
     # has to travel, so it travels with the courier that has no such limits, and
     # the row records honestly who ended up carrying it.
@@ -596,7 +701,12 @@ async def _dispatch_once(
     # `lalamove` delivery is the signal, and `_note_auto_fallback` is the
     # explanation.
     _note_auto_fallback(
-        order, delivery, zone_provider=NOON_SEND, carrier=LALAMOVE, reason=reason
+        order,
+        delivery,
+        zone_provider=NOON_SEND,
+        carrier=LALAMOVE,
+        reason=reason,
+        map_provider=zone.provider,
     )
     # Clears any dead noon Send booking off the row before the courier changes
     # (F-COU-7), so Lalamove's dispatch does not read a foreign status as live.
@@ -1021,7 +1131,11 @@ async def resolve_and_estimate(
         # Cheapest wins; the pair is ordered noon-first so `min` breaks a tie to
         # noon Send without a second comparison.
         candidate, estimate, error = min(priced, key=lambda row: row[1].cost)
-        return estimate, error, candidate
+        comparison = {
+            name: {"cost": str(quote.cost)} if quote is not None else {"error": why}
+            for name, (quote, why) in zip(candidates, results)
+        }
+        return replace(estimate, comparison=comparison), error, candidate
 
     # Nobody in the pair could serve this drop. Return the same unserviceable
     # answer the caller would have had before, with the first courier's reason to

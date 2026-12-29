@@ -258,6 +258,30 @@ async def test_disabled_courier_drops_out(monkeypatch):
     assert estimate.cost == Decimal("12.00")
 
 
+@pytest.mark.asyncio
+async def test_both_answers_are_kept_on_the_winning_estimate(monkeypatch, both_enabled):
+    """ "Why this courier?" is asked days later, when the loser's fare has moved."""
+    _stub_estimators(
+        monkeypatch, noon=(_est("13.50"), None), bike=(_est("15.65"), None)
+    )
+    estimate, _error, _chosen = await _resolve()
+    assert estimate.comparison == {
+        "noon_send": {"cost": "13.50"},
+        "slider_bike": {"cost": "15.65"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_courier_that_could_not_quote_is_kept_with_its_reason(
+    monkeypatch, both_enabled
+):
+    _stub_estimators(
+        monkeypatch, noon=(_est("13.50"), None), bike=(None, "Slider timed out")
+    )
+    estimate, _error, _chosen = await _resolve()
+    assert estimate.comparison["slider_bike"] == {"error": "Slider timed out"}
+
+
 # ── resolve_and_estimate: the single-courier path is unchanged ───────────────
 
 

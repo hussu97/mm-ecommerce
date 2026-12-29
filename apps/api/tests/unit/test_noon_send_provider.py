@@ -196,6 +196,83 @@ async def test_a_server_error_is_retried_once(monkeypatch):
     assert len(recorder.requests) == 2
 
 
+def _blocked() -> httpx.Response:
+    return httpx.Response(
+        403,
+        content=b"<html><style>p{color:red}</style><h1>403 Forbidden</h1>\n"
+        b"<p>Request blocked. Ref 18.ab</p></html>",
+        headers={"content-type": "text/html", "server": "edge-gw"},
+        request=httpx.Request("POST", "https://example.test"),
+    )
+
+
+@pytest.fixture
+def naps(monkeypatch):
+    """The pauses taken, without taking them."""
+    taken: list[float] = []
+
+    async def sleep(seconds):
+        taken.append(seconds)
+
+    monkeypatch.setattr(ns.asyncio, "sleep", sleep)
+    return taken
+
+
+async def _book():
+    return await NoonSendClient(_config()).create_task(
+        order_reference="MM-1", outlet_code="PCKP_TEST123", drop_off_address={}
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_booking_is_retried_once_with_the_same_key(monkeypatch, naps):
+    """MM-20261229-001. A 403 noon's API did not write says nothing about the
+    order. The repeated key is what makes asking again one rider and not two."""
+    recorder = _Recorder([_blocked(), _response(200, {"mp_task_nr": "ABC"})])
+    monkeypatch.setattr(ns.httpx, "AsyncClient", recorder)
+
+    assert (await _book())["mp_task_nr"] == "ABC"
+    assert naps == [ns._BLOCKED_RETRY_SECONDS]
+    keys = [r["headers"]["X-Idempotency-Key"] for r in recorder.requests]
+    assert keys == ["MM-1", "MM-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_booking_blocked_twice_reports_who_answered(monkeypatch, naps):
+    recorder = _Recorder([_blocked(), _blocked()])
+    monkeypatch.setattr(ns.httpx, "AsyncClient", recorder)
+
+    with pytest.raises(NoonSendError) as caught:
+        await _book()
+    assert str(caught.value) == (
+        "noon Send returned 403 with an unreadable body (edge-gw, text/html): "
+        "403 Forbidden Request blocked. Ref 18.ab"
+    )
+    assert caught.value.status == 403
+    assert len(recorder.requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_403_noon_wrote_is_an_answer_and_is_not_retried(monkeypatch, naps):
+    recorder = _Recorder([_response(403, {"detail": "partner is suspended"})])
+    monkeypatch.setattr(ns.httpx, "AsyncClient", recorder)
+
+    with pytest.raises(NoonSendError, match="partner is suspended"):
+        await _book()
+    assert naps == []
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_lookup_does_not_make_checkout_wait(monkeypatch, naps):
+    """`/configurations` is read inside the checkout quote and has a fallback."""
+    recorder = _Recorder([_blocked()])
+    monkeypatch.setattr(ns.httpx, "AsyncClient", recorder)
+
+    with pytest.raises(NoonSendError):
+        await NoonSendClient(_config()).get_configurations()
+    assert naps == []
+
+
 @pytest.mark.asyncio
 async def test_a_validation_error_is_flattened_into_one_sentence(monkeypatch):
     """

@@ -351,6 +351,12 @@ class OrderDelivery(Base, UUIDMixin, TimestampMixin):
     quoted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    #: Both answers, when the zone was priced live between noon Send and a Slider
+    #: bike: `{"noon_send": {"cost": "13.50"}, "slider_bike": {"error": "..."}}`.
+    #: `quoted_cost` keeps only the winner's, and is overwritten by whoever ends
+    #: up carrying it, so "why this courier?" had no answer after the fact. Null
+    #: when nothing was compared.
+    quote_comparison: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
 
     # ── readiness ───────────────────────────────────────────────────────────
     #: When the order became something a driver could be called for. It is now

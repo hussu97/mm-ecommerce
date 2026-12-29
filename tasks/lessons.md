@@ -10,12 +10,13 @@
 
 ## Index
 
-73 entries. Each title is written to be the whole lesson, so
+74 entries. Each title is written to be the whole lesson, so
 skimming this list is usually enough to know whether the body applies to
 what you are about to do.
 
 | When | Lesson |
 |---|---|
+| 2026-12-29 | [The row says who won, not who can serve: a fallback has to ask the map](#2026-12-29-the-row-says-who-won-not-who-can-serve-a-fallback-has-to-ask-the-map) |
 | 2026-12-10 | [In this shop "employee" can mean two tables: ask which before designing](#2026-12-10-in-this-shop-employee-can-mean-two-tables-ask-which-before-designing) |
 | 2026-10-10 | [An advisory lock key is an identity, not a counter: check it is free before taking it](#2026-10-10-an-advisory-lock-key-is-an-identity-not-a-counter-check-it-is-free-before-taking-it) |
 | 2026-09-05 | [When the user asks for a worktree, create it before the first implementation edit](#2026-09-05-when-the-user-asks-for-a-worktree-create-it-before-the-first-implementation-edit) |
@@ -1588,3 +1589,20 @@ orders.subtotal` for every order it touched, not only the stock it drew.
   previous test's event loop was the intermittent "attached to a different loop"
   / MissingGreenlet / DBAPIError. Hunt order-dependence with `pytest-randomly`
   seeds plus `pytest-timeout` (to turn a hang into a stack trace).
+
+### [2026-12-29] The row says who won, not who can serve: a fallback has to ask the map
+- **What went wrong**: MM-20261229-001 was in a Slider bike zone with noon Send as
+  its alternate. noon Send was cheaper at checkout, so `delivery.provider` said
+  `noon_send`. noon answered the booking with a 403, and `_dispatch_once` read the
+  row, took it for a noon Send zone and booked Lalamove at AED 22. Slider, the
+  zone's own courier, was never asked. The live noon/Slider comparison had been
+  added without revisiting a fallback written when the row's courier *was* the
+  zone's.
+- **The log misled too**: "is in a noon_send zone" was printed from the row, so the
+  first reading of the incident was wrong.
+- **Rule**: when a choice starts being made between options, everything downstream
+  that treats the chosen value as "the only option" is now wrong. Search for those
+  readers in the same change. A fallback asks the map who else serves the ground
+  (`_zone_couriers`).
+- **Also**: keep the refusal. noon's 403 body was thrown away as "unreadable", and
+  so was the losing quote, so neither the block nor the choice could be proved.
