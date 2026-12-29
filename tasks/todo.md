@@ -1,3 +1,17 @@
+# Lalamove bike as the last resort for bike zones — 2026-12-29
+
+Lalamove rents bikes in Dubai and Sharjah now (`MOTORCYCLE`, 40 cm cube, 20 kg,
+AED 14 + ~0.65/km). Owner's rule: **Lalamove is never the first choice, in any
+zone, even where its bike is cheaper** than a Slider car.
+
+- [x] noon Send and Slider bike zones fall back to a Lalamove bike, not a car
+- [x] Slider car zones, unzoned and hand-moved orders keep the car
+- [x] No bike to quote, or a bike booking that ended undelivered: a car
+- [x] `price_breakdown.vehicle` records which one went
+- [x] Tests: routing, the request on the wire, never a second booking
+
+Not done, by decision: pricing Lalamove against Slider cars; the pooling tier.
+
 # MM-20261229-001: noon Send 403 went to Lalamove, Slider never asked — 2026-12-29
 
 - [x] RCA: Slider zone, noon Send won the checkout comparison, one non-JSON 403,

@@ -231,7 +231,9 @@ class Settings(BaseSettings):
     LALAMOVE_MARKET: str = "AE"
     #: Validated by Lalamove to be exactly this for the UAE.
     LALAMOVE_LANGUAGE: str = "en_AE"
-    #: CAR is the smallest vehicle offered in the UAE (0.5 m³, 80 kg).
+    #: The default vehicle: 50 cm cube, 80 kg. Orders from a zone served by bike
+    #: ask for Lalamove's bike first and fall back to this one; see
+    #: `courier_service._book_lalamove`.
     LALAMOVE_SERVICE_TYPE: str = "CAR"
     #: Comma-separated `specialRequests`. Empty by design: `DOOR_TO_DOOR` was
     #: sent until Aug 2026 at a flat +5 AED per order, and the AED 5 buys a

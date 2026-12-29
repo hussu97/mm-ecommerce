@@ -95,8 +95,11 @@ SLIDER_PROVIDERS = frozenset({SLIDER_BIKE, SLIDER_CAR})
 #: Send on its flat rate card, a Slider bike on a live fare — and which is
 #: cheaper flips from order to order (the card has a surge; the bike fare is a
 #: live quote that swings well above the survey). Everywhere else the map's one
-#: courier stands. Ordered noon-first so a tie resolves to it — noon Send makes
-#: no network call, cannot time out, and does not spend Slider's rate limit.
+#: courier stands. **Lalamove is deliberately not a candidate**, here or in a
+#: Slider car zone, even where its bike is cheaper (the owner's decision,
+#: 2026-12-29): it is the courier of last resort. Ordered noon-first so a tie
+#: resolves to it — noon Send makes no network call, cannot time out, and does
+#: not spend Slider's rate limit.
 _COMPARABLE_PAIR: tuple[str, str] = (NOON_SEND, SLIDER_BIKE)
 
 #: How long to wait between re-tries of a single order's dispatch, one rung per
@@ -565,6 +568,37 @@ async def _try_slider(
     return None, result.last_error or "Slider failed"
 
 
+async def _book_lalamove(
+    db: AsyncSession,
+    order: Order,
+    delivery: OrderDelivery,
+    zone: ZoneCouriers | None,
+) -> OrderDelivery | None:
+    """
+    The last resort, on the vehicle the order was already going to travel on.
+
+    A zone whose own courier is noon Send or a Slider bike sends its orders by
+    bike, so Lalamove's cheaper bike is a like-for-like stand-in. A Slider car
+    zone gets a car, and so does anything the map cannot vouch for: no zone, or
+    an order somebody moved by hand, perhaps because the box is too big.
+
+    Read off the map and not the row, which says `lalamove` by now and says so
+    again on every retry. A booking still on the row here is a Lalamove one that
+    ended without a delivery, most often a bike nobody took, so the next is a car.
+    """
+    zone = zone or await _zone_couriers(db, order, delivery)
+    by_bike = (
+        zone.provider in _COMPARABLE_PAIR
+        and delivery.original_provider is None
+        and not delivery.courier_order_id
+    )
+    return await lalamove_service.dispatch_order(
+        db,
+        order,
+        service_type=lalamove_service.BIKE_SERVICE_TYPE if by_bike else None,
+    )
+
+
 async def _dispatch_once(
     db: AsyncSession, order: Order, delivery: OrderDelivery
 ) -> OrderDelivery | None:
@@ -652,7 +686,7 @@ async def _dispatch_once(
     # The zone decides for the rest, and nothing else does. A `lalamove` zone is
     # never offered to noon Send — their fleet probably cannot reach it.
     if carrier != NOON_SEND:
-        return await lalamove_service.dispatch_order(db, order)
+        return await _book_lalamove(db, order, delivery, zone)
 
     allowed, reason = may_use_noon_send(order)
     if allowed:
@@ -711,7 +745,7 @@ async def _dispatch_once(
     # Clears any dead noon Send booking off the row before the courier changes
     # (F-COU-7), so Lalamove's dispatch does not read a foreign status as live.
     _flip_provider(delivery, LALAMOVE)
-    return await lalamove_service.dispatch_order(db, order)
+    return await _book_lalamove(db, order, delivery, zone)
 
 
 # ── retry ─────────────────────────────────────────────────────────────────────

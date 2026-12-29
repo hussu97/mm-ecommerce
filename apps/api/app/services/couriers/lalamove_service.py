@@ -557,9 +557,58 @@ def build_drop(
     )
 
 
-async def dispatch_order(db: AsyncSession, order: Order) -> OrderDelivery | None:
+#: Lalamove's own word for their bike: up to 20 kg in a 40 cm cube, collected
+#: from Dubai and Sharjah only, AED 14 + ~0.65/km against the car's 17 + ~0.70.
+#: Added to the UAE catalogue (`GET /v3/cities`) after this integration was built.
+BIKE_SERVICE_TYPE = "MOTORCYCLE"
+
+
+async def _quote_for_booking(
+    order: Order, stops: list[dict[str, Any]], service_type: str | None
+) -> tuple[dict[str, Any], str]:
+    """
+    The quotation to book on, and the vehicle it is for.
+
+    A bike is a preference and a car is the floor: Lalamove rent bikes from some
+    cities only and may stop, and this is the last courier an order has. Only the
+    quote is ever repeated. Nothing has been booked at that point, where a
+    `place_order` that failed may have engaged somebody.
+    """
+    default = settings.LALAMOVE_SERVICE_TYPE
+    wanted = service_type or default
+    try:
+        return (
+            await provider.create_quotation(
+                stops, service_type=wanted, special_requests=special_requests()
+            ),
+            wanted,
+        )
+    except LalamoveError as exc:
+        if wanted == default:
+            raise
+        logger.warning(
+            "Lalamove would not quote a %s for %s, asking for a %s: %s",
+            wanted,
+            order.order_number,
+            default,
+            exc,
+        )
+    return (
+        await provider.create_quotation(
+            stops, service_type=default, special_requests=special_requests()
+        ),
+        default,
+    )
+
+
+async def dispatch_order(
+    db: AsyncSession, order: Order, *, service_type: str | None = None
+) -> OrderDelivery | None:
     """
     Book a courier for one order, on its own.
+
+    `service_type` is the vehicle to prefer; absent, the configured one (a car).
+    `courier_service` decides, because it knows what the zone meant to send.
 
     This is the un-batched path: the zone has no schedule, or nothing in the
     schedule covered the moment the box was ready. Quotes afresh rather than
@@ -604,9 +653,8 @@ async def dispatch_order(db: AsyncSession, order: Order) -> OrderDelivery | None
         return delivery
 
     try:
-        quotation = await provider.create_quotation(
-            [pickup.as_stop(), drop.stop],
-            special_requests=special_requests(),
+        quotation, booked_type = await _quote_for_booking(
+            order, [pickup.as_stop(), drop.stop], service_type
         )
         stops = quotation.get("stops") or []
         if len(stops) < 2:
@@ -674,13 +722,14 @@ async def dispatch_order(db: AsyncSession, order: Order) -> OrderDelivery | None
     delivery.booked_at = datetime.now(timezone.utc)
     delivery.status_updated_at = delivery.booked_at
     delivery.last_error = None
-    apply_price(delivery, booking.get("priceBreakdown"))
+    apply_price(delivery, booking.get("priceBreakdown"), service_type=booked_type)
     delivery.last_payload = booking
 
     logger.info(
-        "Lalamove order %s booked for %s (%s %s)",
+        "Lalamove order %s booked for %s by %s (%s %s)",
         delivery.courier_order_id,
         order.order_number,
+        booked_type,
         delivery.quoted_currency or "",
         delivery.cost_total if delivery.cost_total is not None else "-",
     )
@@ -916,7 +965,13 @@ async def assign_and_dispatch(
     delivery.booked_at = datetime.now(timezone.utc)
     delivery.status_updated_at = delivery.booked_at
     delivery.last_error = None
-    apply_price(delivery, booking.get("priceBreakdown"))
+    apply_price(
+        delivery,
+        booking.get("priceBreakdown"),
+        # `quote_for_order` priced the configured vehicle, never the bike: a
+        # person moving an order may be doing it because the box is too big.
+        service_type=settings.LALAMOVE_SERVICE_TYPE,
+    )
     delivery.last_payload = booking
 
     logger.info(
@@ -1476,9 +1531,24 @@ def parse_quotation(quotation: dict[str, Any]) -> Estimate | None:
     )
 
 
-def apply_price(delivery: OrderDelivery, breakdown: Any) -> None:
+def apply_price(
+    delivery: OrderDelivery, breakdown: Any, *, service_type: str | None = None
+) -> None:
+    """
+    Write what Lalamove charged, and on a booking the vehicle it is for.
+
+    `vehicle` uses Slider's words (`slider_service._record_fare`) so the two can
+    be read together. Lalamove's breakdown does not carry it, so a webhook, which
+    replaces the breakdown and names no vehicle, keeps the one the booking wrote.
+    """
     if not isinstance(breakdown, dict):
         return
+    if service_type is not None:
+        vehicle = "bike" if service_type == BIKE_SERVICE_TYPE else service_type.lower()
+    else:
+        vehicle = (delivery.price_breakdown or {}).get("vehicle")
+    if vehicle:
+        breakdown = {**breakdown, "vehicle": vehicle}
     total = decimal_or_none(breakdown.get("total"))
     if total is not None:
         delivery.cost_total = total

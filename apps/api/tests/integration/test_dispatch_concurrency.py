@@ -118,7 +118,7 @@ async def order(engine):
 async def test_two_concurrent_dispatches_book_one_courier(engine, order, monkeypatch):
     bookings: list[str] = []
 
-    async def spy_dispatch_order(db, order):
+    async def spy_dispatch_order(db, order, **_vehicle):
         delivery = await courier_service.lalamove_service.get_delivery(db, order.id)
         # Widen the window: without the FOR UPDATE lock the second caller would
         # read the same unbooked row here and book a second courier.

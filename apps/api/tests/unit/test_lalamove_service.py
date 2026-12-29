@@ -482,7 +482,7 @@ async def test_dispatch_records_by_hand_when_no_courier_is_configured():
 
     calls: list[str] = []
 
-    async def _dispatch(_db, o):
+    async def _dispatch(_db, o, **_vehicle):
         calls.append(o.order_number)
         delivery.last_error = "Courier is not configured; dispatch this order by hand"
         return delivery

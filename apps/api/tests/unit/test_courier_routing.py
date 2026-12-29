@@ -143,7 +143,13 @@ class _Db:
 
 
 @pytest.fixture
-def spies(monkeypatch):
+def vehicles() -> list[str | None]:
+    """The vehicle each Lalamove booking asked for; None is the default car."""
+    return []
+
+
+@pytest.fixture
+def spies(monkeypatch, vehicles):
     """Records which courier was asked, without calling either."""
     calls: list[str] = []
 
@@ -151,8 +157,9 @@ def spies(monkeypatch):
         calls.append("noon_send")
         return db.delivery
 
-    async def lalamove_dispatch(db, order):
+    async def lalamove_dispatch(db, order, *, service_type=None):
         calls.append("lalamove")
+        vehicles.append(service_type)
         db.delivery.courier_order_id = "3553185073308324370"
         db.delivery.provider = "lalamove"
         # What the real one does on success, and the part that matters here:
@@ -526,7 +533,7 @@ def booking_calls(monkeypatch, all_couriers_ready):
     calls: list[str] = []
 
     def books(name):
-        async def _dispatch_order(db, order):
+        async def _dispatch_order(db, order, **_vehicle):
             calls.append(name)
             db.delivery.courier_order_id = f"{name.upper()}-BOOKED"
             # A booking that worked clears the last attempt's complaint, exactly
@@ -1170,3 +1177,94 @@ async def test_the_fallback_log_names_the_zones_own_courier(pair, monkeypatch, c
         )
     assert "was for noon_send (zone courier: slider_bike)" in caplog.text
     assert [a["tags"]["map_provider"] for a in alerts] == ["slider_bike"]
+
+
+# ── which vehicle Lalamove is asked for ───────────────────────────────────────
+#
+# Lalamove rents bikes in Dubai and Sharjah now, AED 3-5 under the car. It is
+# still the last courier asked, never the first; only the vehicle changes.
+
+BIKE = lalamove_service.BIKE_SERVICE_TYPE
+CAR_ZONE = ("slider_car", ["lalamove"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["noon_send", "slider_bike"])
+@pytest.mark.parametrize("zone_row", [AL_KHAN, AL_BARSHA])
+async def test_a_bike_zones_last_resort_is_a_lalamove_bike(
+    pair, monkeypatch, vehicles, provider, zone_row
+):
+    _refusing_slider(monkeypatch, pair)
+    await courier_service.dispatch(
+        _ZoneDb(_pair_delivery(provider), zone_row), _pair_order()
+    )
+    # Last, after both of the others, whoever was asked first.
+    assert sorted(pair[:2]) == ["noon_send", "slider"]
+    assert pair[2:] == ["lalamove"]
+    assert vehicles == [BIKE]
+
+
+@pytest.mark.asyncio
+async def test_a_slider_car_zone_asks_slider_first_and_falls_back_to_a_car(
+    slider_ready, monkeypatch, slider_spies, vehicles
+):
+    """Lalamove's bike undercuts a Slider car on most of these runs. It does not
+    get the order for that: only a Slider refusal reaches Lalamove at all."""
+    zone = "Ajman · Ajman Corniche"
+    await courier_service.dispatch(
+        _ZoneDb(_pair_delivery("slider_car", zone), CAR_ZONE), _pair_order()
+    )
+    assert slider_spies == ["slider"]
+    assert vehicles == []
+
+    async def refused(db, order):
+        slider_spies.append("slider")
+        db.delivery.last_error = "Slider: no car"
+        return db.delivery
+
+    slider_spies.clear()
+    monkeypatch.setattr(courier_service.slider_service, "dispatch_order", refused)
+    await courier_service.dispatch(
+        _ZoneDb(_pair_delivery("slider_car", zone), CAR_ZONE), _pair_order()
+    )
+    assert slider_spies == ["slider", "lalamove"]
+    assert vehicles == [None]
+
+
+def test_lalamove_is_never_priced_against_the_couriers_a_zone_names():
+    """The owner's rule: cheaper is not a reason to put Lalamove first."""
+    for provider in ("noon_send", "slider_bike", "slider_car", "third_party"):
+        pair = courier_service.comparison_candidates(
+            provider, ["lalamove", "noon_send", "slider_bike"]
+        )
+        assert "lalamove" not in (pair or ())
+
+
+@pytest.mark.asyncio
+async def test_a_retry_still_asks_for_the_bike(configured, spies, vehicles):
+    """The first attempt left the row on `lalamove`, which says nothing about the
+    vehicle. The map still does."""
+    await courier_service.dispatch(
+        _ZoneDb(_pair_delivery("lalamove"), AL_KHAN), _pair_order()
+    )
+    assert vehicles == [BIKE]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ended", ["EXPIRED", "REJECTED"])
+async def test_a_bike_nobody_took_is_followed_by_a_car(
+    configured, spies, vehicles, ended
+):
+    delivery = _pair_delivery("lalamove")
+    delivery.courier_order_id = "3661286875152491447"
+    delivery.courier_status = ended
+    await courier_service.dispatch(_ZoneDb(delivery, AL_KHAN), _pair_order())
+    assert vehicles == [None]
+
+
+@pytest.mark.asyncio
+async def test_an_order_moved_by_hand_goes_by_car(pair, vehicles):
+    delivery = _pair_delivery()
+    delivery.original_provider = "slider_bike"
+    await courier_service.dispatch(_ZoneDb(delivery, AL_KHAN), _pair_order())
+    assert vehicles == [None]

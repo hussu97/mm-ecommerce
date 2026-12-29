@@ -1068,7 +1068,7 @@ gives the intended value rather than an empty one:
 | `LALAMOVE_ENV` | `production` | Sandbox has no working AE pricing engine and an unfunded wallet |
 | `LALAMOVE_MARKET` | `AE` | |
 | `LALAMOVE_LANGUAGE` | `en_AE` | Lalamove validates this to exactly this string for the UAE |
-| `LALAMOVE_SERVICE_TYPE` | `CAR` | Smallest UAE vehicle |
+| `LALAMOVE_SERVICE_TYPE` | `CAR` | Default vehicle. Orders from bike zones ask for Lalamove's bike first and use this if there is none |
 | `LALAMOVE_SPECIAL_REQUESTS` | *(empty)* | Was `DOOR_TO_DOOR` until Aug 2026, a flat +5 AED per order for a promise drivers keep anyway |
 | `LALAMOVE_WEBHOOK_PATH` | `/api/v1/webhooks/lalamove` | Must match the Partner Portal URL byte for byte — it is part of the signature |
 | `LALAMOVE_TIMEOUT_SECONDS` | `8` | |
