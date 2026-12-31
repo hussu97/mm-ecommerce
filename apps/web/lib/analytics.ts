@@ -213,6 +213,8 @@ export const analytics = {
     low_order_fee?: number;
     discount?: number;
     promo_code?: string;
+    /** The part of `discount` that was the loyalty reward. */
+    loyalty_discount?: number;
     is_guest?: boolean;
   }) => track('order_completed', { ...data, currency: CURRENCY }),
 
@@ -449,6 +451,23 @@ export const analytics = {
 
   /** A tap on that strip. The numerator to the impression above. */
   couponBannerClicked: (data: { code: string }) => track('coupon_banner_clicked', data),
+
+  /** The loyalty slide of the same strip, once per undismissed visit. */
+  loyaltyBannerShown: (data: { orders_required: number; reward: number }) =>
+    track('loyalty_banner_shown', data),
+
+  /** A tap on that slide, which opens the terms page. */
+  loyaltyBannerClicked: () => track('loyalty_banner_clicked'),
+
+  /**
+   * The loyalty card, once per page. `state` is what it said: the general offer
+   * to somebody we do not know, or where a known customer stands.
+   */
+  loyaltyCardShown: (data: {
+    surface: 'cart' | 'checkout' | 'confirmation';
+    state: 'generic' | 'in_progress' | 'next_order' | 'reward_applied' | 'reward_saved';
+    completed?: number;
+  }) => track('loyalty_card_shown', data),
 
   // ─── Phase 4d: Checkout ──────────────────────────────────────────────────
 

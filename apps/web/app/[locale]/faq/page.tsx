@@ -1,12 +1,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { cmsApi } from '@/lib/api-server';
+import { cmsApi, loyaltyApi } from '@/lib/api-server';
 import { ContactLink } from '@/components/analytics/ContactLink';
 import { FaqAccordion } from './FaqAccordion';
 import { Breadcrumb } from '@/components/ui';
 import { OG_IMAGE } from '@/lib/schema';
 import { Icon } from '@/components/ui/Icon';
 import { stripInlineLinks } from '@/lib/inline-links';
+import { loyaltyFaq } from '@/lib/loyalty';
 
 interface FaqItem {
   question: string;
@@ -67,7 +68,13 @@ export default async function FaqPage({
     // fallback to empty
   }
 
-  const items = c.items ?? [];
+  // Answered from the live terms rather than in the CMS, where a changed reward
+  // would leave the old figure behind.
+  const loyalty = await loyaltyApi.program();
+  const items = [
+    ...(c.items ?? []),
+    ...(loyalty ? [loyaltyFaq(loyalty, locale === 'ar' ? 'ar' : 'en')] : []),
+  ];
 
   const jsonLd = {
     '@context': 'https://schema.org',

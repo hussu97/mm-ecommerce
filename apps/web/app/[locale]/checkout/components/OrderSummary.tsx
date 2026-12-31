@@ -61,6 +61,9 @@ export function OrderSummary({
   const discount = retryOrder
     ? Number(retryOrder.discount_amount)
     : (preview?.discount_amount ?? 0);
+  // The whole discount or none of it: a reward never shares an order with a code.
+  const isLoyalty =
+    ((retryOrder ? retryOrder.loyalty_discount_amount : preview?.loyalty_discount_amount) ?? 0) > 0;
   const promoCode = retryOrder?.promo_code_used ?? preview?.promo?.code ?? '';
   /** Null while the fee is unknown — no pin yet, or nowhere we can deliver. */
   const deliveryFee = retryOrder
@@ -143,7 +146,11 @@ export function OrderSummary({
         </div>
         {discount > 0 && (
           <div className="flex justify-between text-green-700">
-            <span>{t('common.discount')}{promoCode ? ` (${promoCode})` : ''}</span>
+            <span>
+              {isLoyalty
+                ? t('loyalty.discount')
+                : `${t('common.discount')}${promoCode ? ` (${promoCode})` : ''}`}
+            </span>
             <span>-{formatPrice(discount, locale)}</span>
           </div>
         )}

@@ -17,6 +17,7 @@ import 'client-only';
 
 import { analytics, normalisePath } from './analytics';
 import { AdvertisedPromo, Cart, Product, ProductListResponse, TokenResponse, User, PromoValidateResponse, Order, Address, AddressCreate, OrderCreate, PaymentSessionResponse, PaymentMethod, toWireMethod, DeliveryRates, DeliveryQuote, DeliveryArea, OrderPreview, PickupBranch, TrackResult, ApplePayEligibility, ApplePayIntent, PaymobApplePaySession, CustomOrderEnquiryCreate, CustomOrderEnquiryResponse, EnquiryImageUploadResponse } from './types';
+import type { LoyaltyProgram, LoyaltyStatus } from './loyalty';
 import { API_BASE } from './api-base';
 
 export { API_BASE };
@@ -408,6 +409,17 @@ export const cartApi = {
     api.put<Cart>('/cart/promo', { code }),
   merge: (session_id: string) =>
     api.post<Cart>('/cart/merge', { session_id }),
+};
+
+export const loyaltyApi = {
+  /** The programme as advertised, or null while none is running. */
+  program: () => api.get<LoyaltyProgram | null>('/loyalty/program'),
+  /**
+   * Where this shopper would stand if they placed the basket now. Null when
+   * neither the browser nor their session tells the server who they are.
+   */
+  status: (data: { phone: string | null; order_subtotal: number; promo_applied: boolean }) =>
+    api.post<LoyaltyStatus | null>('/loyalty/status', data),
 };
 
 export const promoApi = {

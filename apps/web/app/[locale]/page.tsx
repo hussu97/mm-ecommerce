@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import type { Metadata } from 'next';
-import { cmsApi, RSC_API_BASE } from '@/lib/api-server';
+import { cmsApi, loyaltyApi, RSC_API_BASE } from '@/lib/api-server';
 // The same request-scoped fetch the locale layout uses for the nav bar, so one
 // homepage render asks the API for the category list once rather than twice.
 import { getCategories } from '@/lib/catalogue';
@@ -27,6 +27,8 @@ import {
   offerHeadline,
   offerSentence,
 } from '@/lib/offer';
+import { loyaltyHeadline, type LoyaltyProgram } from '@/lib/loyalty';
+import { loyaltyOffer } from '@/lib/loyalty-schema';
 import { offerEndDate } from '@/lib/offer-ends';
 import { composeMetaDescription, splitSentences } from '@/lib/meta-description';
 import { offerPrice } from '@/lib/pricing';
@@ -88,8 +90,13 @@ export function buildJsonLd(
   featuredProducts: Product[],
   promo: AdvertisedPromo | null,
   locale: 'en' | 'ar',
+  loyalty: LoyaltyProgram | null = null,
 ) {
-  const offer = buildOffer(promo, locale);
+  const offers = [
+    buildOffer(promo, locale),
+    loyalty ? loyaltyOffer(loyalty, locale) : null,
+  ].filter((o) => o !== null);
+  const offerIds = offers.map((o) => ({ '@id': o['@id'] }));
   // Group featured products by category for the Menu schema
   const categoryMap = new Map<string, { name: string; slug: string; products: Product[] }>();
   for (const cat of categories.filter(c => c.is_active)) {
@@ -125,10 +132,10 @@ export function buildJsonLd(
         description:
           'Bakery in Sharjah delivering brownies, cookies, cookie melts, cakes and desserts across all seven emirates. Everything is baked to order.',
         hasMenu: `${SITE_URL}/en/all-products`,
-        // The offer hangs off the bakery that makes it, so a reader that
+        // The offers hang off the bakery that makes them, so a reader that
         // resolves this entity gets the campaign with it rather than having to
         // notice a loose node in the graph.
-        ...(offer ? { makesOffer: { '@id': offer['@id'] } } : {}),
+        ...(offerIds.length ? { makesOffer: offerIds.length === 1 ? offerIds[0] : offerIds } : {}),
         potentialAction: {
           '@type': 'OrderAction',
           target: {
@@ -178,8 +185,8 @@ export function buildJsonLd(
       },
       // Last, and only when a campaign is actually running. The whole node
       // disappears with the campaign — there is no version of it that outlives
-      // the coupon it describes.
-      ...(offer ? [offer] : []),
+      // the coupon or the programme it describes.
+      ...offers,
     ],
   };
 }
@@ -257,7 +264,11 @@ export async function generateMetadata({
   params: Promise<{ locale: string }>;
 }): Promise<Metadata> {
   const { locale } = await params;
-  const [c, promo] = await Promise.all([getHomeContent(locale), getFeaturedPromo()]);
+  const [c, promo, loyalty] = await Promise.all([
+    getHomeContent(locale),
+    getFeaturedPromo(),
+    loyaltyApi.program(),
+  ]);
   const title =
     c.seo?.title ?? 'Melting Moments Cakes — Brownie & Dessert Delivery Across the UAE';
   const base =
@@ -303,7 +314,10 @@ export async function generateMetadata({
       ? [`${offerLine} ${offerClosing(promo!, lang)}`, offerLine]
       : offerLine;
   const [lead = base, ...rest] = splitSentences(base);
-  const description = composeMetaDescription(lead, [offerSlot, ...rest]);
+  // After the coupon, which is for the reader who has never bought here, and
+  // ahead of the rest of the description.
+  const loyaltySlot = loyalty ? loyaltyHeadline(loyalty, lang) : null;
+  const description = composeMetaDescription(lead, [offerSlot, loyaltySlot, ...rest]);
 
   return {
     title,
@@ -343,15 +357,18 @@ export default async function HomePage({
   // batch below — otherwise the slowest of four fetches came before they could
   // even start, one extra round trip on every homepage render.
   const content = getHomeContent(locale);
-  const [c, featuredProducts, categories, promo, liveHeroProductPaths] = await Promise.all([
+  const [c, featuredProducts, categories, promo, loyalty, liveHeroProductPaths] = await Promise.all([
     content,
     getFeaturedProducts(zoneId),
     getCategories(),
     getFeaturedPromo(),
+    loyaltyApi.program(),
     content.then(home => getLiveHeroProductPaths(home.hero ?? {})),
   ]);
 
-  const jsonLd = buildJsonLd(categories, featuredProducts, promo, locale === 'ar' ? 'ar' : 'en');
+  const jsonLd = buildJsonLd(
+    categories, featuredProducts, promo, locale === 'ar' ? 'ar' : 'en', loyalty,
+  );
   const activeCategories = categories.filter(cat => cat.is_active);
 
   const sections: Record<SectionKey, React.ReactNode> = {
@@ -381,9 +398,9 @@ export default async function HomePage({
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
       />
-      {/* Above the hero, because it is the one thing on this page a shopper who
-          has never bought here needs to know before they start looking. */}
-      <PromoBanner promo={promo} />
+      {/* Above the hero, because what is on offer is the one thing on this page
+          a shopper needs to know before they start looking. */}
+      <PromoBanner promo={promo} loyalty={loyalty} />
       {/* Scroll reveals start at opacity 0 and are un-hidden by an observer.
           With scripting off there is no observer, so opt out of the whole
           effect rather than serve an invisible page. */}

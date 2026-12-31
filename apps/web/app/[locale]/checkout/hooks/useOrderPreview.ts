@@ -30,6 +30,11 @@ interface Options {
    */
   subtotal: number;
   itemCount: number;
+  /**
+   * Bump to price the same inputs again: after the server refused an order,
+   * something it knows has moved that nothing on this screen has.
+   */
+  refresh?: number;
 }
 
 export interface OrderPreviewState {
@@ -72,7 +77,7 @@ export interface OrderPreviewState {
  */
 export function useOrderPreview({
   enabled, deliveryMethod, latitude, longitude, address,
-  promoCode, email, phone, subtotal, itemCount,
+  promoCode, email, phone, subtotal, itemCount, refresh = 0,
 }: Options): OrderPreviewState {
   const [preview, setPreview] = useState<OrderPreview | null>(null);
 
@@ -114,7 +119,7 @@ export function useOrderPreview({
    */
   const requestKey = JSON.stringify([
     enabled, deliveryMethod, latitude, longitude, address,
-    promoCode, email, phone, subtotal, itemCount,
+    promoCode, email, phone, subtotal, itemCount, refresh,
   ]);
   const [settledKey, setSettledKey] = useState<string | null>(null);
 

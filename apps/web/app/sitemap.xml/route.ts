@@ -1,4 +1,5 @@
 import { RSC_API_BASE } from '@/lib/api-server';
+import type { LoyaltyProgram } from '@/lib/loyalty';
 import type { BlogPostListResponse, Category, ProductListResponse } from '@/lib/types';
 
 /**
@@ -94,10 +95,13 @@ const blogPath = (page: number) => `/blog/public?locale=en&per_page=50&page=${pa
 
 async function entries(): Promise<Entry[]> {
   // In parallel: nothing here depends on anything else.
-  const [categories, firstProducts, firstPosts] = await Promise.all([
+  const [categories, firstProducts, firstPosts, loyalty] = await Promise.all([
     getJson<Category[]>('/categories'),
     getJson<ProductListResponse>(productsPath(1)),
     getJson<BlogPostListResponse>(blogPath(1)),
+    // The one fetch allowed to fail: an hour without this page is nothing beside
+    // an hour without a sitemap.
+    getJson<LoyaltyProgram | null>('/loyalty/program').catch(() => null),
   ]);
   const [products, posts] = await Promise.all([
     allPages(firstProducts, productsPath),
@@ -106,6 +110,10 @@ async function entries(): Promise<Entry[]> {
 
   return [
     ...STATIC_PATHS,
+    // Only while it runs: the page is `noindex` the rest of the time.
+    ...(loyalty
+      ? [{ path: '/loyalty', priority: 0.6, changeFrequency: 'monthly' } satisfies Entry]
+      : []),
     ...categories
       .filter((c) => c.is_active)
       .map((c): Entry => ({

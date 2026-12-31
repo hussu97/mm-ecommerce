@@ -88,10 +88,12 @@ export function Footer() {
                 ownership checks look for the legal name and TRN on the site. */}
             &copy; {currentYear} Melting Moments Cakes, {legalLine}. {t('footer.copyright')}
           </p>
-          <nav className="flex items-center gap-5">
+          <nav className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
             {[
               { href: `/${locale}/about`,   label: t('nav.about') },
               { href: `/${locale}/faq`,     label: t('nav.faq') },
+              // Falls back for the same reason the legal line does.
+              { href: `/${locale}/loyalty`, label: withFallback(t, 'loyalty.title', 'Loyalty rewards') },
               { href: `/${locale}/contact`, label: t('nav.contact') },
               { href: `/${locale}/privacy`, label: t('nav.privacy') },
             ].map(({ href, label }) => (

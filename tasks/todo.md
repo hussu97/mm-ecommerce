@@ -1,3 +1,34 @@
+# Website loyalty programme — 2026-12-31
+
+Every 4th website order takes AED 20 off the items. Counted by phone number,
+no expiry, counting from 31 Dec 2026, never beside a promo code. Terms are one
+row (`loyalty_settings`), edited under Promotions in the console.
+
+- [x] `loyalty_service`: standing is counted off `orders`, never stored. Each
+      order that counts adds 1, each reward spends what it cost
+      (`loyalty_orders_required`), so cancelling reverses itself and a reward
+      skipped for a promo code waits
+- [x] Counts: accepted website orders not cancelled or undelivered. Delivered then
+      refunded still counts, read off `delivered_at` (a full refund moves a
+      delivered order to `cancelled`)
+- [x] Reward sits inside `discount_amount`; CHECK forbids it beside a promo code
+- [x] Same `quote()` for basket, preview and order; per-phone advisory lock at
+      creation; order refused (`loyalty_changed`) if the reward shown has gone
+- [x] Free delivery is judged without the reward, or AED 20 off could bring back
+      a AED 20 delivery fee
+- [x] Storefront: scrolling strip, cart, checkout, confirmation, `/loyalty` terms,
+      footer; four happy emails; English and Arabic
+- [x] SEO/GEO: JSON-LD offer, meta, sitemap, FAQ, `llms*.txt`, `ai-plugin.json`
+- [x] Console: settings, orders list (with filter) and detail, customers list and
+      history, CSV export
+- [x] `ConflictError` accepts `code=`. It did not, so the branch-busy and
+      item-unavailable refusals in `create_order` were 500s
+- [x] Verified: real-Postgres tests, and five orders placed through the browser
+
+By decision: an unpaid card order does not hold the reward (a customer who
+abandons the payment page keeps it). Two paid at once are both honoured and the
+second is earned back before the next.
+
 # Lalamove bike as the last resort for bike zones — 2026-12-29
 
 Lalamove rents bikes in Dubai and Sharjah now (`MOTORCYCLE`, 40 cm cube, 20 kg,

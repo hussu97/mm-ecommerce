@@ -31,6 +31,7 @@ const LOW_ORDER_THRESHOLD = 35;
 const STRINGS: Record<string, string> = {
   'common.subtotal': 'Subtotal',
   'common.discount': 'Discount',
+  'loyalty.discount': 'Loyalty reward',
   'common.delivery': 'Delivery',
   'common.free': 'Free',
   'common.total': 'Total',
@@ -257,5 +258,16 @@ describe('OrderSummary — it prints what the server priced', () => {
 
     expect(screen.getByText('—')).toBeInTheDocument();
     expect(screen.queryByText('35.00 AED')).toBeNull();
+  });
+});
+
+describe('OrderSummary — the loyalty reward', () => {
+  it('is named as what it is, and never with a promo code beside it', () => {
+    renderSummary(80, previewOf({
+      subtotal: 80, discount_amount: 20, loyalty_discount_amount: 20, low_order_fee: 0,
+    }));
+    expect(screen.getByText('Loyalty reward')).toBeInTheDocument();
+    expect(screen.getByText('-20.00 AED')).toBeInTheDocument();
+    expect(screen.queryByText(/Discount/)).toBeNull();
   });
 });

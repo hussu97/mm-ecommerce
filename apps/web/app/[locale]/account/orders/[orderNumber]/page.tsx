@@ -161,7 +161,11 @@ export default function OrderDetailPage({ params }: { params: Promise<{ orderNum
         </div>
         {Number(order.discount_amount) > 0 && (
           <div className="flex justify-between text-sm font-body text-green-600">
-            <span>{t('common.discount')} {order.promo_code_used ? `(${order.promo_code_used})` : ''}</span>
+            <span>
+              {Number(order.loyalty_discount_amount ?? 0) > 0
+                ? t('loyalty.discount')
+                : `${t('common.discount')} ${order.promo_code_used ? `(${order.promo_code_used})` : ''}`}
+            </span>
             <span>−{formatPrice(order.discount_amount, locale)}</span>
           </div>
         )}

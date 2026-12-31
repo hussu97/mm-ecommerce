@@ -321,6 +321,10 @@ export interface Order {
   low_order_fee?: number;
   subtotal: number;
   discount_amount: number;
+  /** The part of `discount_amount` that is the loyalty reward. */
+  loyalty_discount_amount?: Schemas['OrderResponse']['loyalty_discount_amount'];
+  /** Loyalty standing with this order counted; null when it does not count. */
+  loyalty?: Schemas['OrderResponse']['loyalty'];
   total: number;
   vat_rate: number;
   vat_amount: number;
@@ -537,6 +541,8 @@ export interface OrderCreate {
    * double-order.
    */
   client_request_id?: string;
+  /** The loyalty reward on screen; the API refuses rather than give less. */
+  loyalty_discount_shown?: number;
 }
 
 /** What the public track lookup returns for an order number + email. */
@@ -810,6 +816,10 @@ export interface OrderPreview {
   total: number;
   /** Null when no code was sent. Present and invalid when one was refused. */
   promo: OrderPreviewPromo | null;
+  /** The part of `discount_amount` that is the loyalty reward. */
+  loyalty_discount_amount?: Schemas['OrderPreviewResponse']['loyalty_discount_amount'];
+  /** Null until a valid phone number is typed, or while no programme runs. */
+  loyalty?: Schemas['OrderPreviewResponse']['loyalty'];
   delivery: DeliveryQuote;
   /**
    * Basket lines the branch serving this address has run out of.

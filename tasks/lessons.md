@@ -1606,3 +1606,12 @@ orders.subtotal` for every order it touched, not only the stock it drew.
   (`_zone_couriers`).
 - **Also**: keep the refusal. noon's 403 body was thrown away as "unreadable", and
   so was the losing quote, so neither the block nor the choice could be proved.
+
+### [2026-12-31] `cancelled` does not mean the customer never got it
+- An admin's full refund moves a *delivered* website order to `cancelled`. Anything
+  that asks "did this order happen" (loyalty progress, reorder counts, retention)
+  has to read `delivered_at`, not the status alone.
+- **Also**: `raise ConflictError(..., code=X)` had been in `create_order` since
+  busy mode shipped, and `ConflictError.__init__` took no `code`, so the refusal was
+  a TypeError and a 500. No test raised it for real. **Rule**: a refusal a client
+  branches on gets a test that triggers it and checks `code`.

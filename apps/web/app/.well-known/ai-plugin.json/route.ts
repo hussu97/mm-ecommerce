@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 
+import { loyaltyApi } from '@/lib/api-server';
+import { loyaltySentence } from '@/lib/loyalty';
 import { getFeaturedPromo, offerSentence } from '@/lib/offer';
 
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://meltingmomentscakes.com';
@@ -12,7 +14,10 @@ export async function GET() {
   // people, so a figure typed in by hand here is a wrong figure repeated for a
   // day at a time with nobody to notice — which is exactly what happened: it
   // claimed 15% and no code while the live coupon was 20% with the code NEW.
-  const offer = offerSentence(await getFeaturedPromo());
+  const [promo, loyalty] = await Promise.all([getFeaturedPromo(), loyaltyApi.program()]);
+  const offer = [offerSentence(promo), loyalty && loyaltySentence(loyalty)]
+    .filter(Boolean)
+    .join(' ');
 
   const plugin = {
     schema_version: 'v1',

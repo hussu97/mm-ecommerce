@@ -42,6 +42,7 @@ const RESERVED_PATHS: ReadonlySet<string> = new Set([
   'faq',
   'forgot-password',
   'login',
+  'loyalty',
   'privacy',
   'reset-password',
   'search',

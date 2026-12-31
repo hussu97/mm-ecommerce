@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
-import { RSC_API_BASE } from '@/lib/api-server';
+import { loyaltyApi, RSC_API_BASE } from '@/lib/api-server';
 import { FEED_TTL } from '@/lib/cache-policy';
+import { loyaltySentence } from '@/lib/loyalty';
 import { getFeaturedPromo, offerSentence } from '@/lib/offer';
 import type { Category } from '@/lib/types';
 
@@ -13,7 +14,11 @@ export async function GET() {
   // checkout refuses. It said "15% off" by hand while the row said 20% and
   // named no code at all — to every answer engine that reads this instead of
   // the site.
-  const offer = offerSentence(await getFeaturedPromo());
+  const [promo, loyalty] = await Promise.all([getFeaturedPromo(), loyaltyApi.program()]);
+  const offers = [
+    offerSentence(promo),
+    loyalty && `${loyaltySentence(loyalty)} Terms: ${SITE_URL}/en/loyalty`,
+  ].filter(Boolean);
 
   // The delivery figures below are the published zone fees. They have to move
   // when the map does, and the way to check them is `GET /delivery/area` with a
@@ -68,7 +73,7 @@ export async function GET() {
 - Store pickup from Sharjah is free, and has no small-order fee
 - Price range: AED 15 – AED 200
 
-${offer ? `## Offers\n- ${offer}\n\n` : ''}## Payment
+${offers.length ? `## Offers\n${offers.map((o) => `- ${o}`).join('\n')}\n\n` : ''}## Payment
 - Card online: Visa, Mastercard and Apple Pay
 - Cash is accepted on **pickup orders only** — there is no cash on delivery
 - Tabby and Tamara (buy now, pay later) are not live yet
@@ -88,7 +93,7 @@ ${categoryLines}
 - **Is it halal?** Yes, all of it.
 - **What is a cookie melt?** A thick cookie served warm and deliberately underbaked in the middle, so the centre stays molten.
 - **Allergens?** Baked in one kitchen that handles nuts, dairy, eggs and gluten. An allergen-free environment cannot be guaranteed.
-- **Returns?** Baked goods are perishable, so there are no returns. Damaged or wrong orders: message on WhatsApp within 24 hours.
+${loyalty ? `- **Is there a loyalty programme?** ${loyaltySentence(loyalty)}\n` : ''}- **Returns?** Baked goods are perishable, so there are no returns. Damaged or wrong orders: message on WhatsApp within 24 hours.
 
 ## Links
 - [Website](${SITE_URL}/en)
@@ -96,7 +101,7 @@ ${categoryLines}
 - [Blog](${SITE_URL}/en/blog)
 - [FAQ](${SITE_URL}/en/faq)
 - [Contact](${SITE_URL}/en/contact)
-- [Full product details for LLMs](${SITE_URL}/llms-full.txt)
+${loyalty ? `- [Loyalty rewards](${SITE_URL}/en/loyalty)\n` : ''}- [Full product details for LLMs](${SITE_URL}/llms-full.txt)
 `;
 
   return new NextResponse(body, {

@@ -22,7 +22,9 @@ import { FeaturedProductsCarousel } from '@/components/product/FeaturedProductsC
 import { NewCustomerCouponTray, type ApplyOutcome } from '@/components/promo/NewCustomerCouponTray';
 import { CartAddonTray } from '@/components/cart/CartAddonTray';
 import { FreeDeliveryNudge } from '@/components/cart/FreeDeliveryNudge';
+import { LoyaltyCard } from '@/components/loyalty/LoyaltyCard';
 import { PersonalisationField } from '@/components/cart/PersonalisationField';
+import { useLoyalty } from '@/lib/use-loyalty';
 import { needsPersonalisation, type Product } from '@/lib/types';
 import { Icon } from '@/components/ui/Icon';
 
@@ -52,7 +54,10 @@ export default function CartPage() {
   const items = cart?.items ?? [];
   const subtotal = cart?.subtotal ?? 0;
   const discount = appliedPromo?.discount ?? 0;
-  const total = Math.max(0, subtotal - discount);
+  const loyalty = useLoyalty({ subtotal, promoApplied: appliedPromo !== null });
+  // The server's figure, and never beside a promo code: the two do not combine.
+  const loyaltyDiscount = appliedPromo ? 0 : (loyalty?.status?.discount_amount ?? 0);
+  const total = Math.max(0, subtotal - discount - loyaltyDiscount);
 
   // Which add-ons are already here, so the tray stops offering them.
   const productIdsInCart = new Set(items.map((i) => i.product_id));
@@ -485,6 +490,13 @@ export default function CartPage() {
                   </div>
                 )}
 
+                {loyaltyDiscount > 0 && (
+                  <div className="flex justify-between text-green-700">
+                    <span>{t('loyalty.discount')}</span>
+                    <span>-{formatPrice(loyaltyDiscount, locale)}</span>
+                  </div>
+                )}
+
                 <div className="flex justify-between text-gray-500">
                   <span>{t('cart.delivery')}</span>
                   <span className="text-gray-400 italic text-xs self-center">{t('cart.calculated_at_checkout')}</span>
@@ -494,8 +506,10 @@ export default function CartPage() {
               {/* Measured against the discounted total, because that is what
                   the checkout compares to the threshold. Promising free
                   delivery on a figure the next screen disagrees with is worse
-                  than not promising it. */}
-              <FreeDeliveryNudge total={total} />
+                  than not promising it. The loyalty reward is left out for the
+                  same reason: the server does not count it against free
+                  delivery. */}
+              <FreeDeliveryNudge total={Math.max(0, subtotal - discount)} />
 
               <div className="h-px bg-gray-200" />
 
@@ -507,11 +521,21 @@ export default function CartPage() {
 
               {/* The offer, before the box that assumes you already know a code.
                   A coupon a customer has to have been told about is claimed by
-                  the people who were buying anyway. */}
-              <NewCustomerCouponTray
-                appliedCode={appliedPromo?.code ?? null}
-                onApply={(code) => applyCode(code, true)}
-              />
+                  the people who were buying anyway.
+
+                  Not to somebody whose loyalty reward is on this basket: they
+                  are no longer new, and one tap would trade the reward for a
+                  code the checkout then refuses. */}
+              {loyaltyDiscount === 0 && (
+                <NewCustomerCouponTray
+                  appliedCode={appliedPromo?.code ?? null}
+                  onApply={(code) => applyCode(code, true)}
+                />
+              )}
+
+              {loyalty && (
+                <LoyaltyCard program={loyalty.program} status={loyalty.status} surface="cart" />
+              )}
 
               {/* Promo code */}
               <div className="space-y-2">

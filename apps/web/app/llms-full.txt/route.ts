@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
-import { RSC_API_BASE } from '@/lib/api-server';
+import { loyaltyApi, RSC_API_BASE } from '@/lib/api-server';
 import { FEED_TTL } from '@/lib/cache-policy';
+import { stripInlineLinks } from '@/lib/inline-links';
+import { loyaltyFaq, loyaltySentence } from '@/lib/loyalty';
 import { getFeaturedPromo, offerSentence } from '@/lib/offer';
 import type { BlogPost, BlogPostListResponse, Category, Product, ProductListResponse } from '@/lib/types';
 
@@ -12,16 +14,24 @@ interface FaqItem { question: string; answer: string }
 
 export async function GET() {
   // Fetch categories, products, FAQ, and blog posts in parallel
-  const [categories, allProducts, faqItems, blogPosts, promo] = await Promise.all([
+  const [categories, allProducts, cmsFaq, blogPosts, promo, loyalty] = await Promise.all([
     fetchCategories(),
     fetchAllProducts(),
     fetchFaq(),
     fetchBlogPosts(),
     getFeaturedPromo(),
+    loyaltyApi.program(),
   ]);
   // Off the row rather than written here, so this file cannot keep
   // advertising a campaign that has ended. See `lib/offer.ts`.
-  const offer = offerSentence(promo);
+  const offers = [
+    offerSentence(promo),
+    loyalty && `${loyaltySentence(loyalty)} Terms: ${SITE_URL}/en/loyalty`,
+  ].filter(Boolean);
+  const loyaltyAnswer = loyalty && loyaltyFaq(loyalty);
+  const faqItems = loyaltyAnswer
+    ? [...cmsFaq, { ...loyaltyAnswer, answer: stripInlineLinks(loyaltyAnswer.answer) }]
+    : cmsFaq;
 
   // Group products by category
   const categoryMap = new Map<string, { category: Category; products: Product[] }>();
@@ -67,7 +77,7 @@ export async function GET() {
 - Orders of AED 35 or less carry a AED 15 small-order fee. It disappears above AED 35 and never applies to pickup.
 - Store pickup from Sharjah is free
 
-${offer ? `### Offers\n- ${offer}\n\n` : ''}### Payment Methods
+${offers.length ? `### Offers\n${offers.map((o) => `- ${o}`).join('\n')}\n\n` : ''}### Payment Methods
 - Card online: Visa, Mastercard, Apple Pay
 - Cash is accepted on pickup orders only. There is no cash on delivery.
 - Tabby and Tamara (buy now, pay later) are not live yet

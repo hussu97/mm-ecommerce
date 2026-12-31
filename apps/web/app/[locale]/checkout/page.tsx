@@ -4,9 +4,10 @@ import Link from 'next/link';
 import { Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useCart } from '@/lib/cart-context';
 import {
-  ordersApi, paymentsApi, branchesApi, deliveryApi,
+  ordersApi, paymentsApi, branchesApi, deliveryApi, loyaltyApi,
   getSessionId,
 } from '@/lib/api';
+import type { LoyaltyProgram, LoyaltyStatus } from '@/lib/loyalty';
 import { toPaymentMethod, toWireMethod, type PaymentMethod } from '@/lib/types';
 import { useAuth } from '@/lib/auth-context';
 import { accountEmailOf, ensureCheckoutAuth } from '@/lib/checkout-auth';
@@ -26,6 +27,7 @@ import {
 } from './checkout-gate';
 import { AddressModal, formatAddress, type AddressDraft } from './components/AddressModal';
 import { OrderSummary } from './components/OrderSummary';
+import { LoyaltyCard } from '@/components/loyalty/LoyaltyCard';
 import { UnavailableItems } from './components/UnavailableItems';
 import { PickupBranchPicker } from './components/PickupBranchPicker';
 import { ChoiceRow, Section } from './components/Section';
@@ -208,6 +210,9 @@ function CheckoutContent() {
 
   const [submitting, setSubmitting] = useState(false);
   const [deliveryRates, setDeliveryRates] = useState<DeliveryRates | null>(null);
+  const [loyaltyProgram, setLoyaltyProgram] = useState<LoyaltyProgram | null>(null);
+  /** Bumped when the server refuses an order, so the total is asked for again. */
+  const [refreshPreview, setRefreshPreview] = useState(0);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [addressOpen, setAddressOpen] = useState(false);
   /**
@@ -316,6 +321,7 @@ function CheckoutContent() {
     // and the amount. The fee that is actually *charged* comes back on the
     // preview; these two are the copy around it.
     deliveryApi.getRates().then(setDeliveryRates).catch(() => { /* the line simply omits them */ });
+    loyaltyApi.program().then(setLoyaltyProgram).catch(() => { /* no card, nothing else */ });
   }, []);
 
   // Loaded up front rather than when collection is chosen, so the list is
@@ -486,7 +492,18 @@ function CheckoutContent() {
     phone: promoIdentity.phone,
     subtotal,
     itemCount: cart?.items.length ?? 0,
+    refresh: refreshPreview,
   });
+
+  // Held across the moment a moved pin blanks the preview, so the card does not
+  // forget who the customer is while a fee is being priced. `undefined` until
+  // the first answer: the general offer shown and then swapped for their own
+  // progress reads as two different things.
+  const [loyaltyStatus, setLoyaltyStatus] = useState<LoyaltyStatus | null | undefined>(undefined);
+  if (preview && (preview.loyalty ?? null) !== loyaltyStatus) {
+    setLoyaltyStatus(preview.loyalty ?? null);
+  }
+  const shownLoyalty = retryOrder ? retryOrder.loyalty : loyaltyStatus;
 
   // Read off the preview's delivery block, which was priced in the same call as
   // the total — so the fee on this line and the fee inside that total are one
@@ -731,6 +748,9 @@ function CheckoutContent() {
     // window before the client-side effect mints one, or in a browser with no
     // usable storage — the create then behaves as it did before this shipped.
     client_request_id: clientRequestId || undefined,
+    // The reward on screen. If another order has used it since, the API refuses
+    // rather than charge more than this page says.
+    loyalty_discount_shown: preview?.loyalty_discount_amount || undefined,
   });
 
   /**
@@ -746,7 +766,13 @@ function CheckoutContent() {
       analytics.checkoutCartEmpty();
       throw new Error(t('checkout.cart_empty'));
     }
-    const order = await ordersApi.create(buildOrderCreate());
+    let order: import('@/lib/types').Order;
+    try {
+      order = await ordersApi.create(buildOrderCreate());
+    } catch (err) {
+      setRefreshPreview((n) => n + 1);
+      throw err;
+    }
     clearCheckoutSession();
     // The order is placed; the next one must not be deduped against it.
     resetClientRequestId();
@@ -1046,6 +1072,7 @@ function CheckoutContent() {
       // that no longer applies, an address the zone map rejects, a sold-out
       // line — and it needs its own event and its own name.
       if (stage === 'create_order') {
+        setRefreshPreview((n) => n + 1);
         analytics.orderCreateFailed({
           reason,
           status: (err as { status?: number }).status,
@@ -1798,6 +1825,15 @@ function CheckoutContent() {
           locale={locale}
           t={t}
         />
+
+        {loyaltyProgram && shownLoyalty !== undefined && (
+          <LoyaltyCard
+            program={loyaltyProgram}
+            status={shownLoyalty}
+            surface="checkout"
+            className="mt-5"
+          />
+        )}
 
         {/* A promo code and a note matter to a few and are read by everyone, so
             they stay folded away until asked for. */}

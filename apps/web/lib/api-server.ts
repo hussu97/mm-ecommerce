@@ -12,6 +12,8 @@ import 'server-only';
 
 import { API_BASE } from './api-base';
 import { CACHE_TAGS, CONTENT_TTL, UNPURGED_TTL } from './cache-policy';
+import { fetchJson } from './fetch-json';
+import type { LoyaltyProgram } from './loyalty';
 import type { PickupBranch } from './types';
 
 export { fetchJson, fetchJsonOrNull } from './fetch-json';
@@ -97,6 +99,27 @@ export const branchesApi = {
     })
       .then(res => (res.ok ? res.json() : []))
       .catch(() => []),
+};
+
+export const loyaltyApi = {
+  /**
+   * The loyalty programme as advertised, or `null` while none is running.
+   * Tagged `promo`: the API purges that tag when the settings row changes.
+   *
+   * Throws when the API cannot answer, for the terms page and the sitemap,
+   * which would otherwise publish "not running" for as long as they are cached.
+   */
+  programOrThrow: (): Promise<LoyaltyProgram | null> =>
+    fetchJson<LoyaltyProgram | null>(`${RSC_API_BASE}/loyalty/program`, {
+      next: { revalidate: CONTENT_TTL, tags: [CACHE_TAGS.promo] },
+      signal: AbortSignal.timeout(8000),
+    }),
+  /**
+   * The same, for a page that only mentions it. A failure reads as "none", like
+   * the coupon (`lib/offer.ts`): a page missing an advert is still a page.
+   */
+  program: (): Promise<LoyaltyProgram | null> =>
+    loyaltyApi.programOrThrow().catch(() => null),
 };
 
 export const menusApi = {

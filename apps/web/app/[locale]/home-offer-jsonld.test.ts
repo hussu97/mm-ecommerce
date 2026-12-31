@@ -12,7 +12,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { isAdvertisable, offerHeadline, offerSentence } from '@/lib/offer';
-import { buildOffer } from './page';
+import { buildJsonLd, buildOffer } from './page';
 
 const COUPON = {
   code: 'NEW',
@@ -137,5 +137,31 @@ describe('the homepage offer node', () => {
     expect(buildOffer({ ...COUPON, discount_type: 'fixed', discount_value: 20 })).toBeNull();
     // Same for a coupon that is not an acquisition offer at all.
     expect(buildOffer({ ...COUPON, first_orders_limit: null })).toBeNull();
+  });
+});
+
+describe('the loyalty programme on the homepage graph', () => {
+  const LOYALTY = { orders_required: 4, reward_amount: 20, starts_on: '2026-12-31' };
+  const graph = (...args: Parameters<typeof buildJsonLd>) =>
+    buildJsonLd(...args)['@graph'] as unknown as Record<string, unknown>[];
+  const makesOffer = (nodes: Record<string, unknown>[]) =>
+    nodes.find((n) => 'makesOffer' in n)?.makesOffer;
+
+  it('hangs off the bakery beside the coupon, and alone once the coupon ends', () => {
+    const both = graph([], [], COUPON, 'en', LOYALTY);
+    expect(makesOffer(both)).toEqual([
+      { '@id': expect.stringContaining('#new-customer-offer') },
+      { '@id': expect.stringContaining('#loyalty-offer') },
+    ]);
+    const alone = graph([], [], null, 'ar', LOYALTY);
+    expect(makesOffer(alone)).toEqual({ '@id': expect.stringContaining('#loyalty-offer') });
+    expect(alone.at(-1)).toMatchObject({
+      '@type': 'Offer', discount: 20, validFrom: '2026-12-31',
+      url: expect.stringContaining('/ar/loyalty'),
+    });
+  });
+
+  it('goes when the programme does', () => {
+    expect(makesOffer(graph([], [], null, 'en', null))).toBeUndefined();
   });
 });

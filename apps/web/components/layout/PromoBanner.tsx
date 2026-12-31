@@ -1,36 +1,47 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { analytics } from '@/lib/analytics';
 import { useTranslation } from '@/lib/i18n/TranslationProvider';
+import { programParams, type LoyaltyProgram } from '@/lib/loyalty';
 import type { AdvertisedPromo } from '@/lib/types';
 import { CouponCode } from '@/components/promo/CouponCode';
 import { offerEndDate } from '@/lib/offer-ends';
+import { cn } from '@/lib/utils';
 import { Icon } from '@/components/ui/Icon';
 
 const DISMISS_KEY = 'mm_promo_banner_dismissed';
 
+/** How long each offer is on screen while the strip turns by itself. */
+const TURN_MS = 6000;
+
+const LINK_CLASS = 'inline-flex items-center gap-2 hover:opacity-90 transition-opacity';
+
 /**
- * The new-customer offer, said before anybody has decided to buy.
+ * What is on offer, said before anybody has decided to buy.
  *
- * Until now the coupon existed only in the basket tray, which meant it was
- * claimed almost entirely by people who were already buying — an acquisition
- * offer spent on customers it did not acquire. This is the first place a
- * shopper who has not added anything yet can learn the offer is there.
+ * Up to two offers: the new-customer coupon and the loyalty programme. With
+ * both running it is one strip that scrolls between them, by itself, by swipe
+ * or by the dots; with one it is a plain strip.
  *
  * Every figure comes from the row the checkout will validate against, handed
- * down from the server, so a percentage changed in the admin changes this strip
- * and the tray and the coupon at the same instant. It follows that there is no
- * banner when there is no campaign — a strip advertising a code that
+ * down from the server, so a figure changed in the admin changes this strip,
+ * the basket and the discount at the same instant. It follows that there is no
+ * slide for an offer that is not running — a strip advertising a code that
  * `validate` refuses is worse than no strip at all.
  *
- * The promo is a **prop** rather than a fetch of its own. The homepage already
- * asks for it, to state the offer in structured data for crawlers that never
- * run this file, and a second request would buy a duplicate round trip and a
- * flash of empty bar for nothing.
+ * Both are **props** rather than fetches of its own. The homepage already asks
+ * for them, to state the offers in structured data for crawlers that never run
+ * this file, and a second request would buy a duplicate round trip and a flash
+ * of empty bar for nothing.
  */
-export function PromoBanner({ promo }: { promo: AdvertisedPromo | null }) {
+export function PromoBanner({
+  promo, loyalty = null,
+}: {
+  promo: AdvertisedPromo | null;
+  loyalty?: LoyaltyProgram | null;
+}) {
   const { t, locale } = useTranslation();
   const [visible, setVisible] = useState(false);
 
@@ -42,7 +53,7 @@ export function PromoBanner({ promo }: { promo: AdvertisedPromo | null }) {
     if (!dismissed) setVisible(true);
   }, []);
 
-  // The copy here is percentage-shaped, so a fixed-amount coupon gets no strip
+  // The copy here is percentage-shaped, so a fixed-amount coupon gets no slide
   // until there is wording that fits it — see `isAdvertisable` on the homepage,
   // which is the same guard the tray uses.
   const showable =
@@ -58,13 +69,79 @@ export function PromoBanner({ promo }: { promo: AdvertisedPromo | null }) {
     });
   }, [visible, showable, promo]);
 
-  if (!visible || !showable || !promo || promo.first_orders_limit === null) return null;
+  useEffect(() => {
+    if (!visible || !loyalty) return;
+    analytics.loyaltyBannerShown({
+      orders_required: loyalty.orders_required,
+      reward: loyalty.reward_amount,
+    });
+  }, [visible, loyalty]);
 
-  // The Arabic spelling is a second name for the same row, so either one
-  // applies the same coupon. Show the one the page is being read in.
-  const code = (locale === 'ar' && promo.code_ar) || promo.code;
-  // Off the row like every other figure here; absent for an open-ended campaign.
-  const ends = offerEndDate(promo.valid_until, locale);
+  if (!visible) return null;
+
+  const slides: { key: string; label: string; content: ReactNode }[] = [];
+
+  if (showable && promo && promo.first_orders_limit !== null) {
+    // The Arabic spelling is a second name for the same row, so either one
+    // applies the same coupon. Show the one the page is being read in.
+    const code = (locale === 'ar' && promo.code_ar) || promo.code;
+    // Off the row like every other figure here; absent for an open-ended campaign.
+    const ends = offerEndDate(promo.valid_until, locale);
+    const title = t('promo.new_customer_title', {
+      percent: promo.discount_value,
+      orders: promo.first_orders_limit,
+    });
+    slides.push({
+      key: 'coupon',
+      label: title,
+      content: (
+        <Link
+          href={`/${locale}/all-products`}
+          onClick={() => analytics.couponBannerClicked({ code: promo.code })}
+          className={LINK_CLASS}
+        >
+          <Icon name="local_offer" className="text-sm" />
+          <span className="inline-flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1">
+            <span>{title}</span>
+            <span aria-hidden className="opacity-50">·</span>
+            <span>{t('promo.use_code')}</span>
+            <CouponCode code={code} tone="dark" />
+            {ends && (
+              <>
+                <span aria-hidden className="opacity-50">·</span>
+                <span>{t('promo.ends', { date: ends })}</span>
+              </>
+            )}
+          </span>
+        </Link>
+      ),
+    });
+  }
+
+  if (loyalty) {
+    const title = t('loyalty.headline', programParams(loyalty, locale));
+    slides.push({
+      key: 'loyalty',
+      label: title,
+      content: (
+        <Link
+          href={`/${locale}/loyalty`}
+          onClick={() => analytics.loyaltyBannerClicked()}
+          className={LINK_CLASS}
+        >
+          <Icon name="card_giftcard" className="text-sm" />
+          <span className="inline-flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1">
+            <span>{title}</span>
+            {/* The headline already fills a phone's width. */}
+            <span aria-hidden className="hidden sm:inline opacity-50">·</span>
+            <span className="hidden sm:inline">{t('loyalty.details')}</span>
+          </span>
+        </Link>
+      ),
+    });
+  }
+
+  if (slides.length === 0) return null;
 
   const dismiss = () => {
     sessionStorage.setItem(DISMISS_KEY, '1');
@@ -72,31 +149,12 @@ export function PromoBanner({ promo }: { promo: AdvertisedPromo | null }) {
   };
 
   return (
-    <div className="bg-primary text-white text-center text-xs tracking-widest uppercase py-2.5 px-10 relative font-body">
-      <Link
-        href={`/${locale}/all-products`}
-        onClick={() => analytics.couponBannerClicked({ code: promo.code })}
-        className="inline-flex items-center gap-2 hover:opacity-90 transition-opacity"
-      >
-        <Icon name="local_offer" className="text-sm" aria-hidden />
-        <span className="inline-flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1">
-          <span>
-            {t('promo.new_customer_title', {
-              percent: promo.discount_value,
-              orders: promo.first_orders_limit,
-            })}
-          </span>
-          <span aria-hidden className="opacity-50">·</span>
-          <span>{t('promo.use_code')}</span>
-          <CouponCode code={code} tone="dark" />
-          {ends && (
-            <>
-              <span aria-hidden className="opacity-50">·</span>
-              <span>{t('promo.ends', { date: ends })}</span>
-            </>
-          )}
-        </span>
-      </Link>
+    <div className="bg-primary text-white text-center text-xs tracking-widest uppercase relative font-body">
+      {slides.length === 1 ? (
+        <div className="py-2.5 px-10">{slides[0].content}</div>
+      ) : (
+        <Rail slides={slides} />
+      )}
       <button
         onClick={dismiss}
         className="absolute end-3 top-1/2 -translate-y-1/2 opacity-70 hover:opacity-100 transition-opacity"
@@ -104,6 +162,88 @@ export function PromoBanner({ promo }: { promo: AdvertisedPromo | null }) {
       >
         <Icon name="close" className="text-sm" />
       </button>
+    </div>
+  );
+}
+
+/**
+ * The offers side by side, one in view. Native scrolling with snap points, so a
+ * swipe is the browser's own and Arabic runs the other way without being told.
+ *
+ * It turns by itself until somebody takes over, and never for a reader who has
+ * asked for less motion. Hovering or tabbing in holds it still.
+ */
+function Rail({ slides }: { slides: { key: string; label: string; content: ReactNode }[] }) {
+  const rail = useRef<HTMLDivElement>(null);
+  const [index, setIndex] = useState(0);
+  const [held, setHeld] = useState(false);
+  const [taken, setTaken] = useState(false);
+  const count = slides.length;
+
+  const show = useCallback((next: number) => {
+    const el = rail.current;
+    if (!el) return;
+    // Scroll positions run negative in a right-to-left scroller.
+    const rtl = getComputedStyle(el).direction === 'rtl';
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    el.scrollTo({
+      left: next * el.clientWidth * (rtl ? -1 : 1),
+      behavior: reduced ? 'auto' : 'smooth',
+    });
+  }, []);
+
+  useEffect(() => {
+    if (held || taken) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const timer = setTimeout(() => show((index + 1) % count), TURN_MS);
+    return () => clearTimeout(timer);
+  }, [index, count, held, taken, show]);
+
+  return (
+    <div
+      onMouseEnter={() => setHeld(true)}
+      onMouseLeave={() => setHeld(false)}
+      onFocus={() => setHeld(true)}
+      onBlur={() => setHeld(false)}
+    >
+      <div
+        ref={rail}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          if (el.clientWidth) setIndex(Math.round(Math.abs(el.scrollLeft) / el.clientWidth));
+        }}
+        onTouchStart={() => setTaken(true)}
+        onWheel={(e) => { if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) setTaken(true); }}
+        className="mm-rail flex overflow-x-auto snap-x snap-mandatory overscroll-x-contain"
+      >
+        {slides.map((slide) => (
+          <div
+            key={slide.key}
+            className="w-full shrink-0 snap-center flex items-center justify-center pt-2.5 pb-5 px-10"
+          >
+            {slide.content}
+          </div>
+        ))}
+      </div>
+      <div className="absolute bottom-0.5 inset-x-0 flex justify-center">
+        {slides.map((slide, i) => (
+          <button
+            key={slide.key}
+            type="button"
+            aria-label={slide.label}
+            aria-current={i === index}
+            onClick={() => { setTaken(true); show(i); }}
+            className="p-1.5"
+          >
+            <span
+              className={cn(
+                'block h-1 rounded-full bg-white transition-all duration-300',
+                i === index ? 'w-4 opacity-90' : 'w-1 opacity-40',
+              )}
+            />
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   cartAddons: vi.fn(),
   setPromo: vi.fn(),
   addToast: vi.fn(),
+  loyalty: vi.fn(),
 }));
 
 vi.mock('@/lib/cart-context', () => ({
@@ -56,6 +57,8 @@ vi.mock('@/lib/api', () => ({
 vi.mock('@/components/cart/FreeDeliveryNudge', () => ({
   FreeDeliveryNudge: () => null,
 }));
+
+vi.mock('@/lib/use-loyalty', () => ({ useLoyalty: mocks.loyalty }));
 
 let currentCart: Cart | null = null;
 
@@ -109,6 +112,7 @@ describe('CartPage promo recovery (F-WEB-7)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     currentCart = null;
+    mocks.loyalty.mockReturnValue(null);
     mocks.featured.mockResolvedValue(null);
     mocks.cartAddons.mockResolvedValue([]);
   });
@@ -144,5 +148,37 @@ describe('CartPage promo recovery (F-WEB-7)', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(mocks.validate).not.toHaveBeenCalled();
     expect(screen.queryByText('WELCOME15')).not.toBeInTheDocument();
+  });
+});
+
+describe('CartPage loyalty reward', () => {
+  const program = { orders_required: 4, reward_amount: 20, starts_on: '2026-12-31' };
+  const status = {
+    orders_required: 4, reward_amount: 20, completed: 4, orders_left: 4,
+    reward_applied: true, reward_saved: false, discount_amount: 20,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.featured.mockResolvedValue(null);
+    mocks.cartAddons.mockResolvedValue([]);
+  });
+
+  it('takes the reward the server quoted off the total', () => {
+    currentCart = cartWithPromo(null);
+    mocks.loyalty.mockReturnValue({ program, status });
+    render(<CartPage />);
+    expect(screen.getByText('loyalty.discount')).toBeInTheDocument();
+    expect(screen.getByText('80.00 AED')).toBeInTheDocument();
+    expect(screen.getByText('loyalty.place_applied')).toBeInTheDocument();
+  });
+
+  it('never takes it beside a promo code, even while the answer is catching up', async () => {
+    currentCart = cartWithPromo('WELCOME15');
+    mocks.validate.mockResolvedValue({ valid: true, discount_amount: 15, message: '' });
+    mocks.loyalty.mockReturnValue({ program, status });
+    render(<CartPage />);
+    expect(await screen.findByText('85.00 AED')).toBeInTheDocument();
+    expect(screen.queryByText('loyalty.discount')).toBeNull();
   });
 });

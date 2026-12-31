@@ -17,12 +17,13 @@ import { GET, dynamic } from './route';
 const json = (body: unknown) =>
   Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
 
-function mockApi({ productPages = 1 } = {}) {
+function mockApi({ productPages = 1, loyalty = null as object | null } = {}) {
   const calls: { url: string; init?: RequestInit & { next?: unknown } }[] = [];
   vi.stubGlobal(
     'fetch',
     vi.fn((url: string, init?: RequestInit) => {
       calls.push({ url, init });
+      if (url.includes('/loyalty/program')) return json(loyalty);
       if (url.includes('/categories')) {
         return json([
           { slug: 'desserts', is_active: true, updated_at: '2026-09-27T00:00:00Z' },
@@ -87,6 +88,15 @@ describe('sitemap.xml', () => {
     expect(calls.find((c) => c.url.includes('/products'))?.url).toContain('include_unavailable=true');
     expect(xml).toContain('<loc>https://meltingmomentscakes.com/en/desserts/tiramisu</loc>');
     expect(xml).toContain('<loc>https://meltingmomentscakes.com/ar/desserts/tiramisu</loc>');
+  });
+
+  it('lists the loyalty terms only while the programme runs', async () => {
+    mockApi();
+    expect(await (await GET()).text()).not.toContain('/loyalty');
+    mockApi({ loyalty: { orders_required: 4, reward_amount: 20, starts_on: '2026-12-31' } });
+    expect(await (await GET()).text()).toContain(
+      '<loc>https://meltingmomentscakes.com/ar/loyalty</loc>',
+    );
   });
 
   it('keeps the shape crawlers already read', async () => {

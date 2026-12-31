@@ -8,6 +8,7 @@ import { analytics } from '@/lib/analytics';
 import { reportedOrders } from '@/lib/reported-orders';
 import { readOrderHandoff } from '@/lib/order-handoff';
 import { Button } from '@/components/ui/Button';
+import { LoyaltyCard } from '@/components/loyalty/LoyaltyCard';
 import { Spinner } from '@/components/ui/Spinner';
 import { useTranslation } from '@/lib/i18n/TranslationProvider';
 import { useAuth } from '@/lib/auth-context';
@@ -97,6 +98,7 @@ function ConfirmationContent() {
             low_order_fee: Number(order.low_order_fee ?? 0),
             discount: Number(order.discount_amount ?? 0),
             promo_code: order.promo_code_used ?? undefined,
+            loyalty_discount: Number(order.loyalty_discount_amount ?? 0) || undefined,
             is_guest: !user || Boolean(user.is_guest),
           });
         }
@@ -183,7 +185,11 @@ function ConfirmationContent() {
         </div>
         {Number(order.discount_amount) > 0 && (
           <div className="flex justify-between text-green-700">
-            <span>{t('common.discount')}{order.promo_code_used ? ` (${order.promo_code_used})` : ''}</span>
+            <span>
+              {Number(order.loyalty_discount_amount ?? 0) > 0
+                ? t('loyalty.discount')
+                : `${t('common.discount')}${order.promo_code_used ? ` (${order.promo_code_used})` : ''}`}
+            </span>
             <span>-{formatPrice(order.discount_amount, locale)}</span>
           </div>
         )}
@@ -235,6 +241,10 @@ function ConfirmationContent() {
           </div>
         )}
       </div>
+
+      {order.loyalty && (
+        <LoyaltyCard status={order.loyalty} surface="confirmation" className="mb-6" />
+      )}
 
       {/* Delivery info. The line itself is masked out of Clarity recordings:
           this is the one place on the site that prints a customer's full

@@ -9,17 +9,24 @@
  * what the row says or it does not appear.
  */
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   shown: vi.fn(),
   clicked: vi.fn(),
+  loyaltyShown: vi.fn(),
+  loyaltyClicked: vi.fn(),
   locale: 'en',
 }));
 
 vi.mock('@/lib/analytics', () => ({
-  analytics: { couponBannerShown: mocks.shown, couponBannerClicked: mocks.clicked },
+  analytics: {
+    couponBannerShown: mocks.shown,
+    couponBannerClicked: mocks.clicked,
+    loyaltyBannerShown: mocks.loyaltyShown,
+    loyaltyBannerClicked: mocks.loyaltyClicked,
+  },
 }));
 
 const STRINGS: Record<string, string> = {
@@ -27,6 +34,8 @@ const STRINGS: Record<string, string> = {
   'promo.use_code': 'Use code',
   'promo.dismiss_banner': 'Dismiss offer',
   'promo.ends': 'Offer ends {date}',
+  'loyalty.headline': 'AED {amount} off every {nth} order',
+  'loyalty.details': 'How it works',
 };
 
 vi.mock('@/lib/i18n/TranslationProvider', () => ({
@@ -51,6 +60,8 @@ const COUPON = {
   first_orders_limit: 3,
   requires_phone_verification: true,
 };
+
+const LOYALTY = { orders_required: 4, reward_amount: 20, starts_on: '2026-12-31' };
 
 describe('PromoBanner', () => {
   beforeEach(() => {
@@ -122,5 +133,44 @@ describe('PromoBanner', () => {
     sessionStorage.setItem('mm_promo_banner_dismissed', '1');
     render(<PromoBanner promo={COUPON} />);
     expect(mocks.shown).not.toHaveBeenCalled();
+  });
+
+  it('shows the loyalty programme on its own once the coupon has ended', () => {
+    render(<PromoBanner promo={null} loyalty={LOYALTY} />);
+    expect(screen.getByText('AED 20 off every 4th order')).toBeInTheDocument();
+    expect(screen.getByRole('link')).toHaveAttribute('href', '/en/loyalty');
+    // One offer, nothing to turn to: only the dismiss button.
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(mocks.loyaltyShown).toHaveBeenCalledWith({ orders_required: 4, reward: 20 });
+    expect(mocks.shown).not.toHaveBeenCalled();
+  });
+
+  it('scrolls between the two while both run, and one dismiss closes both', () => {
+    const scrollTo = vi.fn();
+    Element.prototype.scrollTo = scrollTo as unknown as typeof Element.prototype.scrollTo;
+    const { container } = render(<PromoBanner promo={COUPON} loyalty={LOYALTY} />);
+    expect(screen.getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual([
+      '/en/all-products', '/en/loyalty',
+    ]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'AED 20 off every 4th order' }));
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss offer' }));
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('turns by itself until somebody takes over', () => {
+    vi.useFakeTimers();
+    const scrollTo = vi.fn();
+    Element.prototype.scrollTo = scrollTo as unknown as typeof Element.prototype.scrollTo;
+    const { container } = render(<PromoBanner promo={COUPON} loyalty={LOYALTY} />);
+    act(() => { vi.advanceTimersByTime(6000); });
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+
+    fireEvent.touchStart(container.querySelector('.mm-rail')!);
+    act(() => { vi.advanceTimersByTime(30000); });
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
   });
 });
