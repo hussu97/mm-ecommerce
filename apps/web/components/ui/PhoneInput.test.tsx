@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { useState } from 'react';
+import { renderToString } from 'react-dom/server';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { PhoneInput, isValidPhone } from './PhoneInput';
 
@@ -68,5 +69,24 @@ describe('PhoneInput', () => {
   it('shows an existing E.164 value under its own country', () => {
     render(<Harness initial="+911234567890" />);
     expect(screen.getByText('+91')).toBeInTheDocument();
+  });
+
+  it('hydrates where the browser names countries differently from the server', () => {
+    // The server's names come from Node's data and the browser's from its own.
+    // Any name in the server's HTML is one the two can disagree on.
+    const html = renderToString(<Harness initial="+971501234567" />);
+    expect(html).not.toMatch(/United Arab Emirates|Falkland/);
+
+    const container = document.createElement('div');
+    container.innerHTML = html;
+    document.body.appendChild(container);
+    const onRecoverableError = vi.fn();
+    render(<Harness initial="+971501234567" />, { container, hydrate: true, onRecoverableError });
+
+    expect(onRecoverableError).not.toHaveBeenCalled();
+    const picker = screen.getByLabelText('Country calling code') as HTMLSelectElement;
+    expect(picker).toHaveValue('AE');
+    expect(picker.options.length).toBeGreaterThan(200);
+    expect(picker.options[0].textContent).toBe('United Arab Emirates +971');
   });
 });

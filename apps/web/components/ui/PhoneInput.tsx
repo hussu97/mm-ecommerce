@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   AsYouType,
   getCountries,
@@ -62,6 +62,13 @@ function countryName(code: CountryCode): string {
   return REGION_NAMES?.of(code) ?? code;
 }
 
+const never = () => () => {};
+
+/** False on the server and through hydration, true from then on. */
+function useHydrated(): boolean {
+  return useSyncExternalStore(never, () => true, () => false);
+}
+
 /** Flag emoji from an ISO country code — no image requests, no sprite sheet. */
 function flag(code: CountryCode): string {
   return code
@@ -101,12 +108,20 @@ export function PhoneInput({
     : fallbackCountry;
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const countries = useMemo(() => {
+  // `Intl.DisplayNames` reads the runtime's own data, and Node's and the
+  // browser's disagree ("Falkland Islands" / "Falkland Islands (Islas
+  // Malvinas)"), so names rendered on the server failed hydration and React
+  // redrew the page around them. Until hydrated, only the chosen country is
+  // listed, by its code.
+  const hydrated = useHydrated();
+  const allCountries = useMemo(() => {
+    if (!hydrated) return null;
     const rest = getCountries()
       .filter((c) => !PRIORITY.includes(c))
       .sort((a, b) => countryName(a).localeCompare(countryName(b)));
     return [...PRIORITY, ...rest];
-  }, []);
+  }, [hydrated]);
+  const countries = allCountries ?? [country];
 
   // What the user sees: the national part only. The dial code lives in the
   // picker, so it is never both shown twice and impossible to delete.
@@ -184,7 +199,7 @@ export function PhoneInput({
           >
             {countries.map((c) => (
               <option key={c} value={c}>
-                {countryName(c)} +{getCountryCallingCode(c)}
+                {hydrated ? countryName(c) : c} +{getCountryCallingCode(c)}
               </option>
             ))}
           </select>
