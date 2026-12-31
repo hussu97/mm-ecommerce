@@ -500,7 +500,7 @@ EN_TRANSLATIONS: list[tuple[str, str, str]] = [
     (
         "loyalty",
         "term_expiry",
-        "Your progress and rewards do not expire. Rewards have no cash value.",
+        "Your progress and rewards do not expire while the programme is running. Rewards have no cash value.",
     ),
     (
         "loyalty",
@@ -510,7 +510,7 @@ EN_TRANSLATIONS: list[tuple[str, str, str]] = [
     (
         "loyalty",
         "term_change",
-        "We may change or end the programme. The current terms are always on this page.",
+        "We may change, pause or end the programme at any time, at our sole discretion and without notice. The current terms are always on this page.",
     ),
     # ── phone verification ────────────────────────────────────────────────
     ("verify", "title", "Verify your mobile number"),
@@ -1387,7 +1387,7 @@ AR_TRANSLATIONS: list[tuple[str, str, str]] = [
     (
         "loyalty",
         "term_expiry",
-        "لا تنتهي صلاحية تقدّمك أو مكافآتك. ولا تُستبدل المكافآت نقداً.",
+        "لا تنتهي صلاحية تقدّمك أو مكافآتك ما دام البرنامج قائماً. ولا تُستبدل المكافآت نقداً.",
     ),
     (
         "loyalty",
@@ -1397,7 +1397,7 @@ AR_TRANSLATIONS: list[tuple[str, str, str]] = [
     (
         "loyalty",
         "term_change",
-        "يحق لنا تعديل البرنامج أو إيقافه. تجد الشروط الحالية دائماً في هذه الصفحة.",
+        "يحق لنا تعديل البرنامج أو إيقافه مؤقتاً أو إنهاؤه في أي وقت وفقاً لتقديرنا المطلق ودون إشعار مسبق. تجد الشروط الحالية دائماً في هذه الصفحة.",
     ),
     # ── phone verification ────────────────────────────────────────────────
     ("verify", "title", "تحقق من رقم هاتفك"),
