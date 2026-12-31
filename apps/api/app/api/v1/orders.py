@@ -510,6 +510,9 @@ async def list_all_orders(
         description="Multi-select product categories; matches orders holding at "
         "least one line in any of them (the OR of them).",
     ),
+    loyalty_reward: bool | None = Query(
+        None, description="True for only the orders that took a loyalty reward."
+    ),
     page: int = Query(1, ge=1),
     per_page: int = Query(20, ge=1, le=2000),
     db: AsyncSession = Depends(get_db),
@@ -532,6 +535,7 @@ async def list_all_orders(
         couriers=couriers,
         date_from=date_from,
         date_to=date_to,
+        loyalty_reward=loyalty_reward,
     )
     pages = max(1, (total + per_page - 1) // per_page)
     return PaginatedAdminOrders(

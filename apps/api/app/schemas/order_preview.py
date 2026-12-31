@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 
 from app.models.order import DeliveryMethodEnum
 from app.schemas.delivery import DeliveryQuoteResponse
+from app.schemas.loyalty import LoyaltyStatus
 
 
 class OrderPreviewRequest(BaseModel):
@@ -139,6 +140,11 @@ class OrderPreviewResponse(BaseModel):
     #: server refused it — the discount is then zero and the totals above already
     #: reflect that.
     promo: OrderPreviewPromo | None = None
+    #: The part of `discount_amount` that is the loyalty reward.
+    loyalty_discount_amount: float = 0.0
+    #: Where this phone number stands if the order is placed. Null until a valid
+    #: number is typed, or while no programme is running.
+    loyalty: LoyaltyStatus | None = None
     #: The same delivery answer `POST /delivery/quote` gives, from the same
     #: pricing call these totals came out of. Folded in rather than fetched
     #: separately because `delivery_service.price` reaches a courier's live

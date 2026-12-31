@@ -83,6 +83,13 @@ def coupon_id(order: Order) -> str:
     return f"order-{order.order_number}"
 
 
+def _discount_name(order: Order) -> str:
+    """What the payment page calls the discount. Stripe caps it at 40 characters."""
+    if (order.loyalty_discount_amount or 0) > 0:
+        return "Loyalty reward"
+    return f"Promo: {order.promo_code_used or 'discount'}"
+
+
 def _discounts_for(order: Order) -> list[dict]:
     """
     The `discounts` argument, stable across every attempt at this order.
@@ -102,7 +109,7 @@ def _discounts_for(order: Order) -> list[dict]:
             amount_off=int(order.discount_amount * 100),
             currency="aed",
             duration="once",
-            name=f"Promo: {order.promo_code_used or 'discount'}",
+            name=_discount_name(order),
         )
     except StripeError as exc:
         # The ordinary path on every attempt after the first: the coupon this

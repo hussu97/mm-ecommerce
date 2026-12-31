@@ -57,6 +57,8 @@ def _order(**overrides) -> Order:
         "delivery_fee": Decimal("0"),
         "low_order_fee": Decimal("0"),
         "discount_amount": Decimal("0"),
+        "loyalty_discount_amount": Decimal("0"),
+        "loyalty_orders_required": None,
         "vat_rate": Decimal("0.05"),
         "vat_amount": Decimal("0.17"),
         "total_excl_vat": Decimal("3.33"),

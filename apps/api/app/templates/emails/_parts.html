@@ -183,7 +183,7 @@
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="totals" style="margin-top: 14px;">
       <tr><td>{{ t('totals.subtotal') }}</td><td class="amount" dir="ltr">AED {{ totals.subtotal }}</td></tr>
       {% if totals.discount %}
-      <tr class="discount"><td>{{ t('totals.discount') }}{% if totals.promo_code %} ({{ totals.promo_code }}){% endif %}</td><td class="amount" dir="ltr">&minus; AED {{ totals.discount }}</td></tr>
+      <tr class="discount"><td>{{ totals.discount_label or t('totals.discount') }}{% if totals.promo_code %} ({{ totals.promo_code }}){% endif %}</td><td class="amount" dir="ltr">&minus; AED {{ totals.discount }}</td></tr>
       {% endif %}
       <tr><td>{{ totals.fee_label }}</td><td class="amount" dir="auto">{{ totals.delivery_fee }}</td></tr>
       {% if totals.low_order_fee %}
@@ -217,6 +217,45 @@
         <td class="step-when" style="padding: 5px 0;" dir="auto">{{ step.when or '' }}</td>
       </tr>
       {% endfor %}
+    </table>
+  </td></tr>
+</table>
+{% endif %}
+{% endmacro %}
+
+
+{#
+  Loyalty progress with this order counted. Good-news emails only.
+
+  One cell per order in the round, because a percentage-width bar is a nested
+  table Outlook rounds to nothing at 25%. Past ten orders the cells would be
+  slivers, so the count stands alone.
+#}
+{% macro loyalty_card(loyalty) %}
+{% if loyalty %}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+  <tr><td class="body-copy" style="padding-top: 26px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="panel-tinted" bgcolor="#fbf7f5">
+      <tr><td class="panel-pad">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+          <tr>
+            <td class="kv-label">{{ t('loyalty.title') }}</td>
+            <td class="step-when">{{ loyalty.count }}</td>
+          </tr>
+        </table>
+        {% if loyalty.required <= 10 %}
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin: 10px 0 12px; table-layout: fixed;">
+          <tr>
+            {% for n in range(loyalty.required) %}
+            {% if not loop.first %}<td width="4" style="width:4px;font-size:0;line-height:0;">&nbsp;</td>{% endif %}
+            <td height="5" bgcolor="{{ '#8a5a64' if n < loyalty.completed else '#eadcdc' }}" style="height:5px;font-size:0;line-height:0;border-radius:3px;background-color:{{ '#8a5a64' if n < loyalty.completed else '#eadcdc' }};">&nbsp;</td>
+            {% endfor %}
+          </tr>
+        </table>
+        {% endif %}
+        <div class="kv-value">{{ loyalty.message }}</div>
+        <div class="item-options"><a href="{{ loyalty_url }}">{{ t('loyalty.terms') }}</a></div>
+      </td></tr>
     </table>
   </td></tr>
 </table>

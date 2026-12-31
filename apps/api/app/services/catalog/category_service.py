@@ -44,6 +44,7 @@ RESERVED_SLUGS = frozenset(
         "faq",
         "forgot-password",
         "login",
+        "loyalty",
         "privacy",
         "reset-password",
         "search",

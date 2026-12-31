@@ -83,6 +83,7 @@ PUBLIC: set[tuple[str, str]] = {
     ("POST", "/pin-login"),
     # ── Storefront browse & checkout furniture ───────────────────────────────
     ("GET", "/featured"),
+    ("GET", "/program"),  # the loyalty terms the storefront advertises
     ("GET", "/cart-addons"),
     ("GET", "/pickup-points"),
     ("GET", "/apple-pay/eligibility"),

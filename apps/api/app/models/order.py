@@ -170,6 +170,16 @@ class Order(Base, UUIDMixin, TimestampMixin):
         # on. Unconstrained until then (migration 132 said so); a typo'd source
         # silently fell out of every channel's figures.
         status_vocabulary("orders", "source", OrderSourceEnum),
+        # Migration 340: a loyalty reward and a promo code never share an order.
+        CheckConstraint(
+            "loyalty_discount_amount = 0 OR promo_code_used IS NULL",
+            name="ck_orders_loyalty_not_with_promo",
+        ),
+        Index(
+            "ix_orders_loyalty_reward",
+            "created_at",
+            postgresql_where=text("loyalty_discount_amount > 0"),
+        ),
         # Migration 294: every date-bucketed report reads this (see the column).
         Index("ix_orders_reporting_at", "reporting_at"),
         # Migration 335: an employee code's monthly usage count.
@@ -358,6 +368,17 @@ class Order(Base, UUIDMixin, TimestampMixin):
     promo_released_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    #: How much of `discount_amount` is the loyalty reward. It is inside that
+    #: column, not beside it, so everything that already reads the discount —
+    #: VAT, refunds, P&L — is right without knowing the reward exists. All of
+    #: it or none of it: a reward never shares an order with a promo code
+    #: (`ck_orders_loyalty_not_with_promo`).
+    loyalty_discount_amount: Mapped[Any] = mapped_column(
+        Numeric(10, 2), nullable=False, default=0, server_default="0"
+    )
+    #: What that reward cost in orders on the day it was given, so changing the
+    #: terms later does not re-count it. Null where no reward was used.
+    loyalty_orders_required: Mapped[int | None] = mapped_column(Integer, nullable=True)
     shipping_address_snapshot: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
     #: What the customer chose: `card` or `cod` (`PaymentMethodEnum`).
     #:

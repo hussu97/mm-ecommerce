@@ -310,6 +310,8 @@ class OrderTotals:
     #: order is never written in this state; see `compute_order_totals`.
     delivery_fee_known: bool
     serviceable: bool
+    #: The part of `discount_amount` that is the loyalty reward.
+    loyalty_discount: Decimal = ZERO
 
 
 async def compute_order_totals(
@@ -318,6 +320,7 @@ async def compute_order_totals(
     lines: list[tuple[uuid.UUID | None, Decimal]],
     delivery_method: DeliveryMethodEnum,
     discount_amount: Decimal = ZERO,
+    loyalty_discount: Decimal = ZERO,
     latitude: Decimal | float | None = None,
     longitude: Decimal | float | None = None,
     address: str | None = None,
@@ -339,6 +342,12 @@ async def compute_order_totals(
     in the dynamic zones, and a preview that called it twice would quote against
     one estimate and bill against another.
 
+    `loyalty_discount` comes off the goods exactly as a coupon does, except that
+    free delivery is judged without it. A coupon can cost a basket its free
+    delivery; the reward may not. It is promised as a flat amount off, and on an
+    AED 80 basket in a zone that is free from AED 75 it would otherwise take
+    AED 20 off the goods and put a AED 20 fee back.
+
     `strict` is the difference between quoting and charging:
 
     * **strict (order creation)** — an address nothing can be delivered to, or a
@@ -357,6 +366,8 @@ async def compute_order_totals(
     module docstring.
     """
     subtotal = sum((gross for _, gross in lines), Decimal("0"))
+    free_delivery_basis = subtotal - discount_amount
+    discount_amount = discount_amount + loyalty_discount
     discounted_subtotal = subtotal - discount_amount
 
     if settings is None:
@@ -380,7 +391,7 @@ async def compute_order_totals(
             # delivery is a reward for what the customer actually paid.
             priced = await delivery_service.price(
                 db,
-                discounted_subtotal,
+                free_delivery_basis,
                 latitude=latitude,
                 longitude=longitude,
                 address=address,
@@ -426,6 +437,7 @@ async def compute_order_totals(
         delivery=priced,
         delivery_fee_known=delivery_fee_known,
         serviceable=serviceable,
+        loyalty_discount=loyalty_discount,
     )
 
 

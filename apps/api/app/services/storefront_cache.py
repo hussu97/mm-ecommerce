@@ -109,6 +109,7 @@ TABLE_TAGS: dict[str, frozenset[str]] = {
         )
     },
     "promo_codes": frozenset({PROMO}),
+    "loyalty_settings": frozenset({PROMO}),
     "cms_pages": frozenset({CMS}),
     "blog_posts": frozenset({BLOG}),
     "ui_translations": frozenset({I18N}),
@@ -131,7 +132,7 @@ REDIS_PATTERNS: dict[str, tuple[str, ...]] = {
         "products:page:*",
         "categories:channel:*",
     ),
-    PROMO: ("promo:featured",),
+    PROMO: ("promo:featured", "loyalty:program"),
     CMS: ("cms:*",),
     BLOG: ("blog:*",),
     I18N: ("i18n:*",),
@@ -341,6 +342,7 @@ async def crossed_boundaries(
     """
     from app.models.menu import BranchModifierOption, BranchProduct
     from app.models.promo_code import PromoCode
+    from app.services.orders import loyalty_service
 
     tags: set[str] = set()
     for model in (BranchProduct, BranchModifierOption):
@@ -366,6 +368,9 @@ async def crossed_boundaries(
         .limit(1)
     )
     if moved is not None:
+        tags.add(PROMO)
+    loyalty = await loyalty_service.get_settings(db)
+    if loyalty is not None and since < loyalty_service.start_moment(loyalty) <= until:
         tags.add(PROMO)
     return tags
 
@@ -397,9 +402,10 @@ async def seconds_to_next_catalogue_boundary(db: Any, cap: int) -> int:
 
 
 async def seconds_to_next_promo_boundary(db: Any, cap: int) -> int:
-    """`seconds_to_next_catalogue_boundary` for coupons: until the next code
-    opens or closes its window."""
+    """`seconds_to_next_catalogue_boundary` for offers: until the next code
+    opens or closes its window, or the loyalty programme starts."""
     from app.models.promo_code import PromoCode
+    from app.services.orders import loyalty_service
 
     now = _now()
     moments = union_all(
@@ -410,6 +416,11 @@ async def seconds_to_next_promo_boundary(db: Any, cap: int) -> int:
         ),
     ).subquery()
     nxt = await db.scalar(select(func.min(moments.c.at)))
+    loyalty = await loyalty_service.get_settings(db)
+    if loyalty is not None:
+        starts = loyalty_service.start_moment(loyalty)
+        if starts > now:
+            cap = _seconds_until(starts, now, cap)
     return _seconds_until(nxt, now, cap)
 
 

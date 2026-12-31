@@ -79,6 +79,7 @@ from app.services.couriers.lalamove_service import Estimate
 from app.services.delivery import delivery_promise, delivery_service, fulfilment_service
 from app.services.delivery.delivery_zone_service import Zone, ZoneBranch
 from app.services.orders import (
+    loyalty_service,
     order_fees,
     order_lifecycle,
     order_pnl,
@@ -111,6 +112,10 @@ logger = logging.getLogger(__name__)
 #: The code a pickup order is refused with when its chosen shop is in busy
 #: mode, so the web app can send the customer back to choose another.
 BRANCH_BUSY = "branch_busy"
+
+#: The code an order is refused with when the loyalty reward its checkout was
+#: showing has gone to another order since, so the web app re-prices.
+LOYALTY_CHANGED = "loyalty_changed"
 
 __all__ = [
     "SUPPORTED_LOCALES",
@@ -178,6 +183,7 @@ async def to_response(db: AsyncSession, order: Order) -> OrderResponse:
     if order.status in _CANCELLATION_NOTE_STATUSES:
         response.cancellation_reason = order.admin_notes
     response.email_has_account = await _email_has_account(db, order.email)
+    response.loyalty = await loyalty_service.for_order(db, order)
     _apply_payment_failure(order, response)
     response.fulfilment = FulfilmentResponse.of(
         await fulfilment_service.for_order(db, order, reached=reached)
@@ -1058,6 +1064,7 @@ async def _persist_order(
     fallback_email: str | None = None,
     branch: Branch | None = None,
     promised: delivery_promise.DeliveryPromise | None = None,
+    loyalty_orders_required: int | None = None,
 ) -> Order:
     """
     Write the order, its items, and update promo usage atomically.
@@ -1195,6 +1202,8 @@ async def _persist_order(
         # being able to represent.
         branch_id=branch.id if branch is not None else None,
         promo_code_used=promo_code_used,
+        loyalty_discount_amount=totals.loyalty_discount,
+        loyalty_orders_required=loyalty_orders_required,
         shipping_address_snapshot=address_snapshot,
         # `card` or `cod`, never the name of a processor. Normalised on the way
         # in so a browser still posting `stripe` cannot write a gateway into the
@@ -1438,6 +1447,35 @@ async def create_order(
         # this column has to know about both.
         promo_code_used = promo_obj.code
 
+    # 3a. The loyalty reward, when this is the order that earns it. Never beside
+    #     a promo code: the reward then waits for the next order.
+    _, contact_phone, _, _ = _resolve_contact(data)
+    loyalty = await loyalty_service.quote(
+        db,
+        phone=contact_phone,
+        subtotal=subtotal,
+        promo_applied=promo_obj is not None,
+        lock=True,
+    )
+    if loyalty.discount < (data.loyalty_discount_shown or 0):
+        # Another order from this number took the reward after the checkout last
+        # priced this one. First rule out that the other order is this very
+        # attempt, replayed while the original was still committing.
+        if data.client_request_id is not None:
+            existing = await _order_row_by_client_request_id(
+                db,
+                data.client_request_id,
+                user_id=user_id,
+                email=data.email or fallback_email,
+            )
+            if existing is not None:
+                return await to_response(db, existing)
+        raise ConflictError(
+            "Your loyalty reward no longer applies to this order. We've updated "
+            "your total. Please check it and place your order again.",
+            code=LOYALTY_CHANGED,
+        )
+
     # 4. Price it: delivery fee, small-basket fee, VAT, total.
     #    The same call `POST /orders/preview` made while the customer was still
     #    reading the summary — see `order_pricing`. Nothing here re-derives a
@@ -1449,6 +1487,7 @@ async def create_order(
         lines=_tax_lines_of(items_data),
         delivery_method=data.delivery_method,
         discount_amount=discount_amount,
+        loyalty_discount=loyalty.discount,
         # The same address `_persist_order` will stamp on the order, so the fee
         # and the pin it was priced for cannot disagree.
         latitude=address.latitude if address else None,
@@ -1568,6 +1607,7 @@ async def create_order(
                 fallback_email,
                 branch,
                 promised,
+                loyalty.orders_required,
             )
     except _DuplicateClientRequest:
         # Two creates of the same attempt raced past the check at the top and
@@ -1769,6 +1809,13 @@ async def preview_order(
             phone_verified=validation.phone_verified,
         )
 
+    loyalty = await loyalty_service.quote(
+        db,
+        phone=data.phone,
+        subtotal=subtotal,
+        promo_applied=promo is not None and promo.valid,
+    )
+
     # One pricing call for the fee, the free-delivery countdown, the arrival
     # estimate *and* the totals below. Priced against the discounted basket
     # because free delivery is judged on what the customer actually pays — the
@@ -1803,6 +1850,7 @@ async def preview_order(
         lines=lines,
         delivery_method=data.delivery_method,
         discount_amount=discount_amount,
+        loyalty_discount=loyalty.discount,
         priced=priced,
         settings=delivery_settings,
         # A preview answers; it does not refuse. See `compute_order_totals`.
@@ -1857,6 +1905,8 @@ async def preview_order(
         total_excl_vat=float(totals.total_excl_vat),
         total=float(totals.total),
         promo=promo,
+        loyalty_discount_amount=float(totals.loyalty_discount),
+        loyalty=loyalty.status,
         delivery=DeliveryQuoteResponse(**quote_payload),
         unavailable_items=[
             UnavailableItem(
@@ -2290,6 +2340,7 @@ async def get_all_admin(
     couriers: list[str] | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
+    loyalty_reward: bool | None = None,
 ) -> tuple[list[AdminOrderListResponse], int]:
     """
     Every order, from any channel, newest first.
@@ -2334,6 +2385,9 @@ async def get_all_admin(
 
     if legal_entity_ids:
         base_stmt = base_stmt.where(Order.legal_entity_id.in_(legal_entity_ids))
+
+    if loyalty_reward:
+        base_stmt = base_stmt.where(Order.loyalty_discount_amount > 0)
 
     # Category is a line-level filter (an order can span several), so it is an
     # EXISTS over the order's items rather than a column `IN` — the same clause

@@ -426,6 +426,11 @@ def _totals(order: OrderResponse, *, is_pickup: bool, t) -> dict[str, Any]:
     return {
         "subtotal": _money(order.subtotal),
         "discount": _money(order.discount_amount) if order.discount_amount else None,
+        "discount_label": (
+            t("totals.loyalty")
+            if getattr(order, "loyalty_discount_amount", 0)
+            else t("totals.discount")
+        ),
         "promo_code": order.promo_code_used,
         "fee_label": t("totals.collection") if is_pickup else t("totals.delivery"),
         # Zero reads better as the word than as 0.00 — it is the difference
@@ -709,6 +714,8 @@ def _order_context(
         # showed no live link and said nothing about why.
         "tracking_by_sms": bool(fulfilment and fulfilment.tracking_by_sms),
         "retry_url": _payment_retry_url(order.order_number, locale),
+        "loyalty": _loyalty_block(order, t=t),
+        "loyalty_url": f"{settings.WEB_URL.rstrip('/')}/{locale}/loyalty",
         # The one specific line the payment-failed email adds, when the gateway
         # gave a reason worth reading. Null for every other template and for an
         # order abandoned rather than declined. A normalised code is localised
@@ -717,6 +724,35 @@ def _order_context(
         # storefront uses. None of the localised buckets names a reason Stripe
         # requires we keep quiet.
         "payment_reason": _payment_reason(order, t=t),
+    }
+
+
+def _loyalty_block(
+    order: OrderResponse, *, t: Callable[..., str]
+) -> dict[str, Any] | None:
+    """Loyalty progress for the emails that carry good news, or None."""
+    status = getattr(order, "loyalty", None)
+    if status is None:
+        return None
+    amount = f"{Decimal(str(status.reward_amount)).normalize():f}"
+    if status.reward_applied:
+        key = "loyalty.applied_next" if status.orders_left == 1 else "loyalty.applied"
+    elif status.orders_left == 1:
+        key = "loyalty.next"
+    else:
+        key = "loyalty.left"
+    return {
+        "message": t(
+            key,
+            amount=amount,
+            left=status.orders_left,
+            saved=_money(status.discount_amount),
+        ),
+        "count": t(
+            "loyalty.count", done=status.completed, total=status.orders_required
+        ),
+        "completed": status.completed,
+        "required": status.orders_required,
     }
 
 

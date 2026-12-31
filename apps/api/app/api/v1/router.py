@@ -64,6 +64,7 @@ from .inventory_v2 import (
 )
 from .item_mappings import router as item_mappings_router
 from .legal_entity_documents import router as legal_entity_documents_router
+from .loyalty import router as loyalty_router
 from .marketing import (
     pos_promotions_router,
     promotion_usage_router,
@@ -139,6 +140,7 @@ api_router.include_router(
 api_router.include_router(
     promo_codes_router, prefix="/promo-codes", tags=["Promo Codes"]
 )
+api_router.include_router(loyalty_router, prefix="/loyalty", tags=["Loyalty"])
 api_router.include_router(orders_router, prefix="/orders", tags=["Orders"])
 api_router.include_router(
     order_inventory_router, prefix="/orders", tags=["Order Inventory"]

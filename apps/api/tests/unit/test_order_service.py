@@ -19,6 +19,7 @@ from app.services.delivery import delivery_promise
 from app.services.delivery.delivery_zone_service import Zone
 from app.services.delivery.fulfilment_service import Fulfilment
 from app.services.orders import order_service
+from app.services.orders.loyalty_service import LoyaltyQuote
 from app.services.orders.order_service import (
     VALID_TRANSITIONS,
     FulfilmentChoice,
@@ -185,6 +186,19 @@ def mock_fulfilment():
             "app.services.orders.order_service.tax_identity_service.resolve",
             new_callable=AsyncMock,
             return_value=_DEFAULT_ENTITY,
+        ),
+        # The loyalty programme reads its settings and counts orders by phone,
+        # which the scripted session has no answer for. It is covered against a
+        # real database in `test_loyalty_program`.
+        patch(
+            "app.services.orders.order_service.loyalty_service.quote",
+            new_callable=AsyncMock,
+            return_value=LoyaltyQuote(),
+        ),
+        patch(
+            "app.services.orders.order_service.loyalty_service.for_order",
+            new_callable=AsyncMock,
+            return_value=None,
         ),
         patch(
             "app.services.orders.order_service.pos_order_service.attach_online_order",
@@ -360,6 +374,8 @@ def _order_mock(
     # version of the same problem.
     o.email_has_account = False
     o.fulfilment = None
+    o.loyalty = None
+    o.loyalty_discount_amount = Decimal("0")
     o.source = "online"
     o.customer_name = None
     o.customer_phone = None

@@ -288,6 +288,7 @@ async def export_orders(
             "Delivery Method",
             "Delivery Zone",
             "Promo Code",
+            "Loyalty Discount",
         ]
     )
     for r in rows:
@@ -315,6 +316,7 @@ async def export_orders(
                     r.delivery_method.value,
                     zone or "",
                     r.promo_code_used or "",
+                    str(r.loyalty_discount_amount or 0),
                 ]
             )
         )

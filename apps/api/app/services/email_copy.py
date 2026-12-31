@@ -62,12 +62,23 @@ STRINGS: dict[str, dict[str, str]] = {
         # ── totals ────────────────────────────────────────────────────────────
         "totals.subtotal": "Subtotal",
         "totals.discount": "Discount",
+        "totals.loyalty": "Loyalty reward",
         "totals.delivery": "Delivery",
         "totals.collection": "Collection",
         "totals.total": "Total",
         "totals.vat": "Includes VAT",
         "totals.free": "Free",
         "totals.low_order_fee": "Small order fee",
+        # ── the loyalty programme ─────────────────────────────────────────────
+        "loyalty.title": "Your loyalty progress",
+        "loyalty.count": "{done} of {total}",
+        "loyalty.left": "{left} more orders until your AED {amount} reward.",
+        "loyalty.next": "Your next order gets AED {amount} off, automatically.",
+        "loyalty.applied": "Your reward took AED {saved} off this order. "
+        "{left} more orders until the next one.",
+        "loyalty.applied_next": "Your reward took AED {saved} off this order, and "
+        "your next order gets AED {amount} off too.",
+        "loyalty.terms": "How it works",
         # ── the estimate panel ────────────────────────────────────────────────
         "estimate.delivery": "Estimated delivery",
         #: A date bounded by an hour, for a van that is not ours to schedule.
@@ -434,12 +445,25 @@ STRINGS: dict[str, dict[str, str]] = {
         # ── totals ────────────────────────────────────────────────────────────
         "totals.subtotal": "المجموع الفرعي",
         "totals.discount": "الخصم",
+        "totals.loyalty": "مكافأة الولاء",
         "totals.delivery": "التوصيل",
         "totals.collection": "الاستلام",
         "totals.total": "الإجمالي",
         "totals.vat": "شامل ضريبة القيمة المضافة",
         "totals.free": "مجاني",
         "totals.low_order_fee": "رسوم الطلب الصغير",
+        # ── the loyalty programme ─────────────────────────────────────────────
+        "loyalty.title": "تقدّمك في برنامج الولاء",
+        "loyalty.count": "{done} من {total}",
+        # Worded around the number: Arabic has four plural forms of "order" and
+        # the count comes from a setting.
+        "loyalty.left": "الطلبات المتبقية لمكافأة AED {amount}: {left}.",
+        "loyalty.next": "طلبك القادم عليه خصم AED {amount} تلقائياً.",
+        "loyalty.applied": "خصمت مكافأتك AED {saved} من هذا الطلب. "
+        "الطلبات المتبقية للمكافأة التالية: {left}.",
+        "loyalty.applied_next": "خصمت مكافأتك AED {saved} من هذا الطلب، "
+        "وطلبك القادم عليه خصم AED {amount} أيضاً.",
+        "loyalty.terms": "كيف يعمل البرنامج",
         # ── the estimate panel ────────────────────────────────────────────────
         "estimate.delivery": "موعد التوصيل المتوقع",
         "date.by_time": "{day} قبل {time}",

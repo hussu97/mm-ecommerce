@@ -6251,6 +6251,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/loyalty/program": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Loyalty Program
+         * @description The programme as advertised, or `null` while none is running.
+         */
+        get: operations["loyalty_program_api_v1_loyalty_program_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/loyalty/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Loyalty Settings */
+        get: operations["read_loyalty_settings_api_v1_loyalty_settings_get"];
+        /**
+         * Update Loyalty Settings
+         * @description Change the terms. The storefront follows within seconds.
+         */
+        put: operations["update_loyalty_settings_api_v1_loyalty_settings_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/loyalty/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Loyalty Status
+         * @description Where this shopper would stand if they placed the basket now, or `null`
+         *     when we do not know who they are.
+         *
+         *     A POST so the phone number stays out of URLs and access logs. Open to
+         *     guests, who are most of the shop's customers, and rate limited because it
+         *     answers a question about whichever number it is given.
+         */
+        post: operations["loyalty_status_api_v1_loyalty_status_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mcp/authorize": {
         parameters: {
             query?: never;
@@ -10651,6 +10717,8 @@ export interface components {
             item_count: number;
             /** Low Order Fee */
             low_order_fee?: number | null;
+            /** Loyalty Discount Amount */
+            loyalty_discount_amount?: number | null;
             /** Order Number */
             order_number: string;
             /** Order Type */
@@ -15011,6 +15079,23 @@ export interface components {
             /** Zones */
             zones: components["schemas"]["CustomerDeliveryAreaZone"][];
         };
+        /**
+         * CustomerLoyalty
+         * @description One row of the customer directory's loyalty columns.
+         */
+        CustomerLoyalty: {
+            /** Completed */
+            completed: number;
+            /** Orders Left */
+            orders_left: number;
+            /** Orders Required */
+            orders_required: number;
+            /**
+             * Reward Order Numbers
+             * @default []
+             */
+            reward_order_numbers: string[];
+        };
         /** CustomerOrderHistoryRow */
         CustomerOrderHistoryRow: {
             courier?: components["schemas"]["CourierBadge"] | null;
@@ -15022,6 +15107,11 @@ export interface components {
             customer_phone: string | null;
             /** Id */
             id: string;
+            /**
+             * Loyalty Discount Amount
+             * @default 0
+             */
+            loyalty_discount_amount: number;
             /** Order Channel */
             order_channel: string;
             /** Order Channel Code */
@@ -15045,6 +15135,7 @@ export interface components {
             id: string;
             /** Latest Order At */
             latest_order_at: string | null;
+            loyalty?: components["schemas"]["CustomerLoyalty"] | null;
             /** Name */
             name: string | null;
             /** Order Count */
@@ -18466,6 +18557,100 @@ export interface components {
             refresh_token?: string | null;
         };
         /**
+         * LoyaltyProgramResponse
+         * @description The programme as the storefront advertises it. Public.
+         */
+        LoyaltyProgramResponse: {
+            /** Orders Required */
+            orders_required: number;
+            /** Reward Amount */
+            reward_amount: number;
+            /**
+             * Starts On
+             * Format: date
+             */
+            starts_on: string;
+        };
+        /**
+         * LoyaltySettingsResponse
+         * @description The same terms with the switch, for the console.
+         */
+        LoyaltySettingsResponse: {
+            /** Is Active */
+            is_active: boolean;
+            /** Orders Required */
+            orders_required: number;
+            /** Reward Amount */
+            reward_amount: number;
+            /**
+             * Starts On
+             * Format: date
+             */
+            starts_on: string;
+        };
+        /** LoyaltySettingsUpdate */
+        LoyaltySettingsUpdate: {
+            /** Is Active */
+            is_active?: boolean | null;
+            /** Orders Required */
+            orders_required?: number | null;
+            /** Reward Amount */
+            reward_amount?: number | string | null;
+            /** Starts On */
+            starts_on?: string | null;
+        };
+        /**
+         * LoyaltyStatus
+         * @description Where one customer stands, counting one particular order.
+         *
+         *     On a basket the order is the one they are about to place; on a placed order
+         *     it is that order. Everything is worked out server-side so the basket, the
+         *     checkout, the confirmation and the emails cannot count differently.
+         */
+        LoyaltyStatus: {
+            /** Completed */
+            completed: number;
+            /**
+             * Discount Amount
+             * @default 0
+             */
+            discount_amount: number;
+            /** Orders Left */
+            orders_left: number;
+            /** Orders Required */
+            orders_required: number;
+            /** Reward Amount */
+            reward_amount: number;
+            /**
+             * Reward Applied
+             * @default false
+             */
+            reward_applied: boolean;
+            /**
+             * Reward Saved
+             * @default false
+             */
+            reward_saved: boolean;
+        };
+        /**
+         * LoyaltyStatusRequest
+         * @description What the basket knows about who is shopping.
+         */
+        LoyaltyStatusRequest: {
+            /**
+             * Order Subtotal
+             * @default 0
+             */
+            order_subtotal: number | string;
+            /** Phone */
+            phone?: string | null;
+            /**
+             * Promo Applied
+             * @default false
+             */
+            promo_applied: boolean;
+        };
+        /**
          * MappingResolveResult
          * @description What `resolve` approved from a target's last menu read.
          */
@@ -19128,6 +19313,8 @@ export interface components {
             email: string;
             /** Locale */
             locale?: string | null;
+            /** Loyalty Discount Shown */
+            loyalty_discount_shown?: number | string | null;
             /** Notes */
             notes?: string | null;
             /** @description card | cod (legacy aliases: stripe, tabby, tamara) */
@@ -19472,6 +19659,8 @@ export interface components {
             item_count: number;
             /** Low Order Fee */
             low_order_fee?: number | null;
+            /** Loyalty Discount Amount */
+            loyalty_discount_amount?: number | null;
             /** Order Number */
             order_number: string;
             /** Order Type */
@@ -19739,6 +19928,12 @@ export interface components {
              * @default 0
              */
             low_order_fee: number;
+            loyalty?: components["schemas"]["LoyaltyStatus"] | null;
+            /**
+             * Loyalty Discount Amount
+             * @default 0
+             */
+            loyalty_discount_amount: number;
             promo?: components["schemas"]["OrderPreviewPromo"] | null;
             /** Subtotal */
             subtotal: number;
@@ -19856,6 +20051,12 @@ export interface components {
              * @default 0
              */
             low_order_fee: number;
+            loyalty?: components["schemas"]["LoyaltyStatus"] | null;
+            /**
+             * Loyalty Discount Amount
+             * @default 0
+             */
+            loyalty_discount_amount: number;
             /** Notes */
             notes: string | null;
             /** Order Number */
@@ -39334,6 +39535,112 @@ export interface operations {
             };
         };
     };
+    loyalty_program_api_v1_loyalty_program_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoyaltyProgramResponse"] | null;
+                };
+            };
+        };
+    };
+    read_loyalty_settings_api_v1_loyalty_settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoyaltySettingsResponse"];
+                };
+            };
+        };
+    };
+    update_loyalty_settings_api_v1_loyalty_settings_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoyaltySettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoyaltySettingsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    loyalty_status_api_v1_loyalty_status_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoyaltyStatusRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoyaltyStatus"] | null;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     preview_authorization_api_v1_mcp_authorize_get: {
         parameters: {
             query: {
@@ -40116,6 +40423,8 @@ export interface operations {
                 legal_entity_ids?: string[] | null;
                 /** @description Multi-select product categories; matches orders holding at least one line in any of them (the OR of them). */
                 category_ids?: string[] | null;
+                /** @description True for only the orders that took a loyalty reward. */
+                loyalty_reward?: boolean | null;
                 page?: number;
                 per_page?: number;
             };

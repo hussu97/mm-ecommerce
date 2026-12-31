@@ -81,8 +81,14 @@ class ForbiddenError(AppError):
 class ConflictError(AppError):
     status_code = 409
 
-    def __init__(self, detail: str = "Conflict", *, payload: dict | None = None):
-        super().__init__(detail, payload=payload)
+    def __init__(
+        self,
+        detail: str = "Conflict",
+        *,
+        code: str | None = None,
+        payload: dict | None = None,
+    ):
+        super().__init__(detail, code=code, payload=payload)
 
 
 class CustomOrderInvoiceUnavailable(ConflictError):

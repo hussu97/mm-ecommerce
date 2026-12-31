@@ -27,7 +27,7 @@ from app.schemas.customer import (
     PaginatedCustomers,
 )
 from app.services import customer_delivery_area_service, customer_service
-from app.services.orders import order_query
+from app.services.orders import loyalty_service, order_query
 from app.services.pos import business_day_service
 
 router = APIRouter()
@@ -172,6 +172,10 @@ async def list_customers(
         )
     ).all()
 
+    standings = await loyalty_service.customer_standings(
+        db, (row[0].phone for row in rows)
+    )
+
     def summary(row: object) -> CustomerSummary:
         customer = row[0]
         if bounds is None:
@@ -199,6 +203,7 @@ async def list_customers(
             latest_order_at=(latest_order_at.isoformat() if latest_order_at else None),
             total_revenue=float(total_revenue),
             aov=float(aov or 0),
+            loyalty=standings.get(customer.phone),
         )
 
     return PaginatedCustomers(
@@ -282,6 +287,7 @@ async def list_customer_orders(
                     else None,
                 ),
                 order_value=float(order.total),
+                loyalty_discount_amount=float(order.loyalty_discount_amount or 0),
             )
             for order in rows
             for channel in [_channel_for_order(order)]

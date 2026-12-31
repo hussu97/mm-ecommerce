@@ -159,6 +159,7 @@ from .legal_entity import (  # noqa: F401
     LegalEntityFile,
     LegalEntityTradeLicense,
 )
+from .loyalty import LoyaltySettings  # noqa: F401
 from .marketing import (  # noqa: F401
     Promotion,
     PromotionRewardEnum,
@@ -306,6 +307,7 @@ __all__ = [
     "DeliveryPolygon",
     "DeliveryPolygonVersion",
     "DeliverySettings",
+    "LoyaltySettings",
     "FulfilmentProviderEnum",
     "Courier",
     "UnbatchedPromiseEnum",

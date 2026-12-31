@@ -5,6 +5,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from app.schemas.courier import CourierBadge
+from app.schemas.loyalty import CustomerLoyalty
 
 
 class CustomerSummary(BaseModel):
@@ -18,6 +19,8 @@ class CustomerSummary(BaseModel):
     latest_order_at: str | None
     total_revenue: float
     aov: float
+    #: Null while no programme runs, and for anyone with no website order in it.
+    loyalty: CustomerLoyalty | None = None
 
 
 class PaginatedCustomers(BaseModel):
@@ -41,6 +44,8 @@ class CustomerOrderHistoryRow(BaseModel):
     order_channel_code: str | None
     courier: CourierBadge | None = None
     order_value: float
+    #: The loyalty reward taken off this order, in AED; zero without one.
+    loyalty_discount_amount: float = 0.0
 
 
 class PaginatedCustomerOrders(BaseModel):

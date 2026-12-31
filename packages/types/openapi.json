@@ -630,6 +630,17 @@
             ],
             "title": "Low Order Fee"
           },
+          "loyalty_discount_amount": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loyalty Discount Amount"
+          },
           "order_number": {
             "title": "Order Number",
             "type": "string"
@@ -12908,6 +12919,38 @@
         "title": "CustomerDeliveryAreas",
         "type": "object"
       },
+      "CustomerLoyalty": {
+        "description": "One row of the customer directory's loyalty columns.",
+        "properties": {
+          "completed": {
+            "title": "Completed",
+            "type": "integer"
+          },
+          "orders_left": {
+            "title": "Orders Left",
+            "type": "integer"
+          },
+          "orders_required": {
+            "title": "Orders Required",
+            "type": "integer"
+          },
+          "reward_order_numbers": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Reward Order Numbers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "orders_required",
+          "completed",
+          "orders_left"
+        ],
+        "title": "CustomerLoyalty",
+        "type": "object"
+      },
       "CustomerOrderHistoryRow": {
         "properties": {
           "courier": {
@@ -12956,6 +12999,11 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "loyalty_discount_amount": {
+            "default": 0.0,
+            "title": "Loyalty Discount Amount",
+            "type": "number"
           },
           "order_channel": {
             "title": "Order Channel",
@@ -13041,6 +13089,16 @@
               }
             ],
             "title": "Latest Order At"
+          },
+          "loyalty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CustomerLoyalty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "name": {
             "anyOf": [
@@ -23165,6 +23223,202 @@
         "title": "LogoutRequest",
         "type": "object"
       },
+      "LoyaltyProgramResponse": {
+        "description": "The programme as the storefront advertises it. Public.",
+        "properties": {
+          "orders_required": {
+            "title": "Orders Required",
+            "type": "integer"
+          },
+          "reward_amount": {
+            "title": "Reward Amount",
+            "type": "number"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "orders_required",
+          "reward_amount",
+          "starts_on"
+        ],
+        "title": "LoyaltyProgramResponse",
+        "type": "object"
+      },
+      "LoyaltySettingsResponse": {
+        "description": "The same terms with the switch, for the console.",
+        "properties": {
+          "is_active": {
+            "title": "Is Active",
+            "type": "boolean"
+          },
+          "orders_required": {
+            "title": "Orders Required",
+            "type": "integer"
+          },
+          "reward_amount": {
+            "title": "Reward Amount",
+            "type": "number"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "orders_required",
+          "reward_amount",
+          "starts_on",
+          "is_active"
+        ],
+        "title": "LoyaltySettingsResponse",
+        "type": "object"
+      },
+      "LoyaltySettingsUpdate": {
+        "properties": {
+          "is_active": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Active"
+          },
+          "orders_required": {
+            "anyOf": [
+              {
+                "maximum": 50.0,
+                "minimum": 2.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orders Required"
+          },
+          "reward_amount": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000.0,
+                "type": "number"
+              },
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,8}|(?=[\\d.]{1,11}0*$)\\d{0,8}\\.\\d{0,2}0*$)",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reward Amount"
+          },
+          "starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts On"
+          }
+        },
+        "title": "LoyaltySettingsUpdate",
+        "type": "object"
+      },
+      "LoyaltyStatus": {
+        "description": "Where one customer stands, counting one particular order.\n\nOn a basket the order is the one they are about to place; on a placed order\nit is that order. Everything is worked out server-side so the basket, the\ncheckout, the confirmation and the emails cannot count differently.",
+        "properties": {
+          "completed": {
+            "title": "Completed",
+            "type": "integer"
+          },
+          "discount_amount": {
+            "default": 0.0,
+            "title": "Discount Amount",
+            "type": "number"
+          },
+          "orders_left": {
+            "title": "Orders Left",
+            "type": "integer"
+          },
+          "orders_required": {
+            "title": "Orders Required",
+            "type": "integer"
+          },
+          "reward_amount": {
+            "title": "Reward Amount",
+            "type": "number"
+          },
+          "reward_applied": {
+            "default": false,
+            "title": "Reward Applied",
+            "type": "boolean"
+          },
+          "reward_saved": {
+            "default": false,
+            "title": "Reward Saved",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "orders_required",
+          "reward_amount",
+          "completed",
+          "orders_left"
+        ],
+        "title": "LoyaltyStatus",
+        "type": "object"
+      },
+      "LoyaltyStatusRequest": {
+        "description": "What the basket knows about who is shopping.",
+        "properties": {
+          "order_subtotal": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              }
+            ],
+            "default": "0",
+            "title": "Order Subtotal"
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone"
+          },
+          "promo_applied": {
+            "default": false,
+            "title": "Promo Applied",
+            "type": "boolean"
+          }
+        },
+        "title": "LoyaltyStatusRequest",
+        "type": "object"
+      },
       "MappingResolveResult": {
         "description": "What `resolve` approved from a target's last menu read.",
         "properties": {
@@ -25003,6 +25257,22 @@
             ],
             "title": "Locale"
           },
+          "loyalty_discount_shown": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loyalty Discount Shown"
+          },
           "notes": {
             "anyOf": [
               {
@@ -26190,6 +26460,17 @@
             ],
             "title": "Low Order Fee"
           },
+          "loyalty_discount_amount": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loyalty Discount Amount"
+          },
           "order_number": {
             "title": "Order Number",
             "type": "string"
@@ -26848,6 +27129,21 @@
             "title": "Low Order Fee",
             "type": "number"
           },
+          "loyalty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LoyaltyStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "loyalty_discount_amount": {
+            "default": 0.0,
+            "title": "Loyalty Discount Amount",
+            "type": "number"
+          },
           "promo": {
             "anyOf": [
               {
@@ -27210,6 +27506,21 @@
           "low_order_fee": {
             "default": 0.0,
             "title": "Low Order Fee",
+            "type": "number"
+          },
+          "loyalty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LoyaltyStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "loyalty_discount_amount": {
+            "default": 0.0,
+            "title": "Loyalty Discount Amount",
             "type": "number"
           },
           "notes": {
@@ -70141,6 +70452,162 @@
         ]
       }
     },
+    "/api/v1/loyalty/program": {
+      "get": {
+        "description": "The programme as advertised, or `null` while none is running.",
+        "operationId": "loyalty_program_api_v1_loyalty_program_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/LoyaltyProgramResponse"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Loyalty Program Api V1 Loyalty Program Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Loyalty Program",
+        "tags": [
+          "Loyalty"
+        ]
+      }
+    },
+    "/api/v1/loyalty/settings": {
+      "get": {
+        "operationId": "read_loyalty_settings_api_v1_loyalty_settings_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoyaltySettingsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Read Loyalty Settings",
+        "tags": [
+          "Loyalty"
+        ]
+      },
+      "put": {
+        "description": "Change the terms. The storefront follows within seconds.",
+        "operationId": "update_loyalty_settings_api_v1_loyalty_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoyaltySettingsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoyaltySettingsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Update Loyalty Settings",
+        "tags": [
+          "Loyalty"
+        ]
+      }
+    },
+    "/api/v1/loyalty/status": {
+      "post": {
+        "description": "Where this shopper would stand if they placed the basket now, or `null`\nwhen we do not know who they are.\n\nA POST so the phone number stays out of URLs and access logs. Open to\nguests, who are most of the shop's customers, and rate limited because it\nanswers a question about whichever number it is given.",
+        "operationId": "loyalty_status_api_v1_loyalty_status_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoyaltyStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/LoyaltyStatus"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Loyalty Status Api V1 Loyalty Status Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Loyalty Status",
+        "tags": [
+          "Loyalty"
+        ]
+      }
+    },
     "/api/v1/mcp/authorize": {
       "get": {
         "operationId": "preview_authorization_api_v1_mcp_authorize_get",
@@ -71705,6 +72172,24 @@
               ],
               "description": "Multi-select product categories; matches orders holding at least one line in any of them (the OR of them).",
               "title": "Category Ids"
+            }
+          },
+          {
+            "description": "True for only the orders that took a loyalty reward.",
+            "in": "query",
+            "name": "loyalty_reward",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "True for only the orders that took a loyalty reward.",
+              "title": "Loyalty Reward"
             }
           },
           {

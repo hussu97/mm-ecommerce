@@ -24,6 +24,7 @@ from app.models.order import DeliveryMethodEnum, OrderStatusEnum
 # still in it.
 from app.models.payment_gateway import PaymentMethodEnum  # noqa: F401
 from app.schemas.courier import CourierBadge
+from app.schemas.loyalty import LoyaltyStatus
 from app.schemas.marketplace_return import MarketplaceReturnInfo
 from app.schemas.pnl import OrderPnlBrief
 from app.schemas.pos.legal_entity import OrderLegalEntity
@@ -141,6 +142,11 @@ class OrderCreate(BaseModel):
     #: returns that order instead of writing a second one (F-WEB-5). Optional: a
     #: client that sends none simply gets the old non-idempotent behaviour.
     client_request_id: UUID | None = None
+    #: The loyalty reward the checkout was showing when the button was pressed.
+    #: The server decides what the order gets; this only lets it refuse, rather
+    #: than quietly charge more, when a reward shown a moment ago has since been
+    #: used by another order from the same number.
+    loyalty_discount_shown: Decimal | None = Field(default=None, ge=0)
 
     @field_validator("email", mode="after")
     @classmethod
@@ -291,6 +297,8 @@ class OrderResponse(BaseModel):
     surcharges: list[SurchargeLine] = []
     subtotal: float
     discount_amount: float
+    #: The part of `discount_amount` that is the loyalty reward; zero without one.
+    loyalty_discount_amount: float = 0.0
     total: float
     status: OrderStatusEnum
     promo_code_used: str | None
@@ -427,6 +435,11 @@ class OrderResponse(BaseModel):
     #: The language this order was placed in, and the one every email about it
     #: is written in.
     locale: str = "en"
+    #: Where the customer stands in the loyalty programme with this order
+    #: counted. Null when the order does not count (cancelled, undelivered,
+    #: unpaid), when no programme is running, or on a response built without a
+    #: session.
+    loyalty: LoyaltyStatus | None = None
     #: When this order reached each status, oldest first, at most one entry per
     #: status.
     #:
@@ -441,7 +454,7 @@ class OrderResponse(BaseModel):
     #: actually happening, not the one that failed.
     status_history: list[OrderStatusStamp] = []
 
-    @field_validator("refunded_amount", mode="before")
+    @field_validator("refunded_amount", "loyalty_discount_amount", mode="before")
     @classmethod
     def _no_refund_is_zero(cls, value: Any) -> Any:
         """
@@ -516,6 +529,8 @@ class OrderListResponse(BaseModel):
     customer_phone_access_code: str | None = None
     delivery_fee: float | None = None
     low_order_fee: float | None = None
+    #: The loyalty reward taken off this order; null or zero on every other.
+    loyalty_discount_amount: float | None = None
     #: For an aggregator order, the channel it came in on ("Talabat", "Keeta
     #: 2.0"…), so the list can show the marketplace logo in place of a bare
     #: "Website" badge. Null on web/counter.

@@ -38,6 +38,7 @@ def _order(discount: Decimal = Decimal("15.00")) -> SimpleNamespace:
         low_order_fee=Decimal("0.00"),
         discount_amount=discount,
         promo_code_used="NEW",
+        loyalty_discount_amount=Decimal("0.00"),
         total=Decimal("85.00"),
         order_number="MM-20260820-001",
         email="shopper@example.com",

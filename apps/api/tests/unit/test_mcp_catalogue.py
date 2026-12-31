@@ -45,6 +45,7 @@ CUSTOMER_AND_PUBLIC = {
     "POST /delivery/calculate",
     "POST /delivery/quote",
     "POST /promo-codes/validate",
+    "POST /loyalty/status",
     "POST /orders",
     "POST /orders/preview",
     "POST /orders/track",
