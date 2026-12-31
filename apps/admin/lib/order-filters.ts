@@ -32,6 +32,8 @@ export interface OrderFilters {
   /** Product categories (ids); an order matches if it holds a line in any.
    *  Multi-select, shared by dashboard + list. */
   categories: string[];
+  /** Orders list only: just the orders that took a loyalty reward. */
+  loyalty: boolean;
 }
 
 export const EMPTY_FILTERS: OrderFilters = {
@@ -43,6 +45,7 @@ export const EMPTY_FILTERS: OrderFilters = {
   branches: [],
   legalEntities: [],
   categories: [],
+  loyalty: false,
 };
 
 export function parseFilters(params: URLSearchParams): OrderFilters {
@@ -55,6 +58,7 @@ export function parseFilters(params: URLSearchParams): OrderFilters {
     branches: params.getAll('branch'),
     legalEntities: params.getAll('legal_entity'),
     categories: params.getAll('category'),
+    loyalty: params.get('loyalty') === '1',
   };
 }
 
@@ -69,6 +73,7 @@ export function filtersToQuery(f: OrderFilters): string {
   for (const b of f.branches) p.append('branch', b);
   for (const e of f.legalEntities) p.append('legal_entity', e);
   for (const c of f.categories) p.append('category', c);
+  if (f.loyalty) p.set('loyalty', '1');
   return p.toString();
 }
 
@@ -82,7 +87,8 @@ export function hasAnyFilter(f: OrderFilters): boolean {
       f.search ||
       f.branches.length ||
       f.legalEntities.length ||
-      f.categories.length,
+      f.categories.length ||
+      f.loyalty,
   );
 }
 
@@ -112,6 +118,7 @@ export function toOrdersParams(f: OrderFilters) {
     branch_ids: f.branches.length ? f.branches : undefined,
     legal_entity_ids: f.legalEntities.length ? f.legalEntities : undefined,
     category_ids: f.categories.length ? f.categories : undefined,
+    loyalty_reward: f.loyalty || undefined,
   };
 }
 

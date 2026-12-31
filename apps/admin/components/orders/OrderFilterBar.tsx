@@ -211,6 +211,15 @@ export function OrderFilterBar({
         </div>
       </div>
 
+      <div>
+        <span className="block text-[10px] font-body uppercase tracking-widest text-gray-400 mb-1.5">
+          Offers
+        </span>
+        <Chip on={filters.loyalty} onClick={() => onPatch({ loyalty: !filters.loyalty })}>
+          Loyalty reward
+        </Chip>
+      </div>
+
       {branchOptions.length > 0 && (
         <div>
           <span className="block text-[10px] font-body uppercase tracking-widest text-gray-400 mb-1.5">

@@ -335,6 +335,10 @@ export interface Order {
   surcharges: Surcharge[];
   subtotal: number;
   discount_amount: number;
+  /** The part of `discount_amount` that is the loyalty reward (list rows too). */
+  loyalty_discount_amount?: Schemas['AdminOrderListResponse']['loyalty_discount_amount'];
+  /** Where the customer stands with this order counted (detail only). */
+  loyalty?: Schemas['OrderResponse']['loyalty'];
   total: number;
   vat_rate: number;
   vat_amount: number;

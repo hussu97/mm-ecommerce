@@ -15,6 +15,7 @@ import { useConfirm, useToast } from '@/components/ui/feedback';
 import { useApiList } from '@/hooks/useApiList';
 import { formatCurrency, formatDate } from '@/lib/utils';
 import { CounterPromotions } from './CounterPromotions';
+import { LoyaltySettings } from './LoyaltySettings';
 
 const DISCOUNT_TYPE_OPTIONS = [
   { value: 'percentage', label: 'Percentage (%)' },
@@ -346,7 +347,7 @@ export default function PromoCodesPage() {
         <div>
           <h1 className="font-display text-2xl text-gray-800">Promotions</h1>
           <p className="text-xs text-gray-400 font-body mt-0.5">
-            Auto-applied offers and coupon codes
+            Loyalty rewards, auto-applied offers and coupon codes
           </p>
         </div>
         {!showForm && (
@@ -356,6 +357,8 @@ export default function PromoCodesPage() {
           </Button>
         )}
       </div>
+
+      <LoyaltySettings />
 
       {/* Auto-applied promotions (e.g. the standing counter discount) */}
       <CounterPromotions />

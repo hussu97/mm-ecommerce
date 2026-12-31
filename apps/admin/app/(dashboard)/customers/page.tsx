@@ -12,6 +12,7 @@ import { DateRangePresets } from '@/components/orders/DateRangePresets';
 import { useApiList } from '@/hooks/useApiList';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useOrderFilters } from '@/lib/order-filters';
+import { nextRewardLabel } from '@/lib/order-display';
 import { formatCurrency, formatDate } from '@/lib/utils';
 import { DeliveryAreasMap } from '@/components/customers/DeliveryAreasMap';
 
@@ -20,6 +21,39 @@ type CustomerOrder = Schemas['CustomerOrderHistoryRow'];
 type CustomerOrdersPage = Schemas['PaginatedCustomerOrders'];
 type CustomerDeliveryAreas = Schemas['CustomerDeliveryAreas'];
 type CustomerTab = 'directory' | 'delivery-areas';
+
+/** How many reward orders a row names before the history has to be opened. */
+const REWARDS_SHOWN = 3;
+
+/** When this customer's next reward lands, and which orders already had one. */
+function LoyaltyCell({ loyalty }: { loyalty: CustomerSummary['loyalty'] }) {
+  if (!loyalty) return <span className="text-gray-300">—</span>;
+  const used = loyalty.reward_order_numbers ?? [];
+  return (
+    <div className="leading-tight text-xs">
+      <span className="block whitespace-nowrap text-gray-700">
+        Reward {nextRewardLabel(loyalty.orders_left)}
+      </span>
+      <span className="block text-[11px] text-gray-400">
+        {loyalty.completed} of {loyalty.orders_required} done
+      </span>
+      {used.length > 0 && (
+        <span className="mt-0.5 block text-[11px] text-gray-400">
+          Used on{' '}
+          {used.slice(0, REWARDS_SHOWN).map((number, i) => (
+            <span key={number}>
+              {i > 0 && ', '}
+              <Link className="text-primary hover:underline" href={`/orders/${number}`}>
+                {number}
+              </Link>
+            </span>
+          ))}
+          {used.length > REWARDS_SHOWN && ` +${used.length - REWARDS_SHOWN} more`}
+        </span>
+      )}
+    </div>
+  );
+}
 
 function DeliveryAreasPanel({
   search,
@@ -363,6 +397,11 @@ export default function CustomersPage() {
               sortKey: 'aov',
               render: customer => formatCurrency(customer.aov),
             },
+            {
+              header: 'Loyalty',
+              // Website orders since the programme started, by phone number.
+              render: customer => <LoyaltyCell loyalty={customer.loyalty} />,
+            },
           ]}
         />
       )}
@@ -426,7 +465,16 @@ export default function CustomersPage() {
                   {
                     header: 'Value',
                     className: 'text-right',
-                    render: order => formatCurrency(order.order_value),
+                    render: order => (
+                      <div className="leading-tight">
+                        {formatCurrency(order.order_value)}
+                        {Number(order.loyalty_discount_amount ?? 0) > 0 && (
+                          <span className="block text-[11px] text-green-700 whitespace-nowrap">
+                            Loyalty −{formatCurrency(order.loyalty_discount_amount)}
+                          </span>
+                        )}
+                      </div>
+                    ),
                   },
                 ]}
               />

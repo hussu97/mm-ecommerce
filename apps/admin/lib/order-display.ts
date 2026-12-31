@@ -10,3 +10,8 @@ export function shownOrderNumber(
 ): string {
   return order.display_number || order.order_number;
 }
+
+/** When a customer's next loyalty reward lands. 1 is their very next order. */
+export function nextRewardLabel(ordersLeft: number): string {
+  return ordersLeft === 1 ? 'on their next order' : `in ${ordersLeft} orders`;
+}

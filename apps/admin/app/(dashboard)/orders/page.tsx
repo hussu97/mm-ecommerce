@@ -309,7 +309,16 @@ export default function OrdersPage() {
             {
               header: 'Total',
               className: 'text-right',
-              render: o => formatCurrency(o.total),
+              render: o => (
+                <div className="leading-tight">
+                  {formatCurrency(o.total)}
+                  {Number(o.loyalty_discount_amount ?? 0) > 0 && (
+                    <span className="block text-[11px] text-green-700 whitespace-nowrap">
+                      Loyalty −{formatCurrency(o.loyalty_discount_amount)}
+                    </span>
+                  )}
+                </div>
+              ),
             },
             {
               header: 'Profit',

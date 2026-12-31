@@ -25,7 +25,7 @@ import { Badge, Button } from '@/components/ui';
 import { CourierLogo } from '@/components/orders/CourierLogo';
 import { useConfirm, useToast } from '@/components/ui/feedback';
 import { cn, formatCurrency, formatDateTime, interactiveRowClass } from '@/lib/utils';
-import { shownOrderNumber } from '@/lib/order-display';
+import { nextRewardLabel, shownOrderNumber } from '@/lib/order-display';
 
 import {
   normalizeAddressSnapshot,
@@ -1133,6 +1133,23 @@ export default function OrderDetailPage() {
                 <dd className="text-gray-700">{order.promo_code_used}</dd>
               </div>
             )}
+            {(Number(order.loyalty_discount_amount ?? 0) > 0 || order.loyalty) && (
+              <div className="flex justify-between gap-4">
+                <dt className="text-gray-500 shrink-0">Loyalty</dt>
+                <dd className="text-gray-700 text-right">
+                  {Number(order.loyalty_discount_amount ?? 0) > 0 && (
+                    <span className="block text-green-700">
+                      Reward used: {formatCurrency(order.loyalty_discount_amount)} off
+                    </span>
+                  )}
+                  {order.loyalty && (
+                    <span className="block text-gray-500">
+                      Next reward {nextRewardLabel(order.loyalty.orders_left)}
+                    </span>
+                  )}
+                </dd>
+              </div>
+            )}
             {/* Why the card was refused, on a failed order. The normalised
                 bucket is the first thing to read; the gateway's own message
                 (when present) is the raw detail underneath it, which is the
@@ -1274,7 +1291,10 @@ export default function OrderDetailPage() {
           </div>
           {order.discount_amount > 0 && (
             <div className="flex justify-between text-xs font-body text-green-600">
-              <span>Discount</span><span>-{formatCurrency(order.discount_amount)}</span>
+              <span>
+                {Number(order.loyalty_discount_amount ?? 0) > 0 ? 'Loyalty reward' : 'Discount'}
+              </span>
+              <span>-{formatCurrency(order.discount_amount)}</span>
             </div>
           )}
           <div className="flex justify-between text-xs font-body text-gray-500">

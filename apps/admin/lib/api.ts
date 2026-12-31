@@ -569,6 +569,8 @@ export const ordersApi = {
     legal_entity_ids?: string[];
     /** Multi-select product categories; orders holding a line in any of them. */
     category_ids?: string[];
+    /** Only the orders that took a loyalty reward. */
+    loyalty_reward?: boolean;
     page?: number;
     per_page?: number;
   }) => api.get<PaginatedOrders>(`/orders/admin/all${buildQs(params)}`),
@@ -971,6 +973,14 @@ export const promoApi = {
   create: (data: object) => api.post<PromoCode>('/promo-codes', data),
   update: (code: string, data: object) => api.put<PromoCode>(`/promo-codes/${code}`, data),
   delete: (code: string) => api.delete<void>(`/promo-codes/${code}`),
+};
+
+// ─── Loyalty programme (website) ──────────────────────────────────────────────
+
+export const loyaltyApi = {
+  settings: () => api.get<Schemas['LoyaltySettingsResponse']>('/loyalty/settings'),
+  update: (data: Schemas['LoyaltySettingsUpdate']) =>
+    api.put<Schemas['LoyaltySettingsResponse']>('/loyalty/settings', data),
 };
 
 // ─── Promotions (auto-applied offers, e.g. the standing counter discount) ──────
