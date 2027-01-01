@@ -1,4 +1,5 @@
 import { bandLine } from '@/lib/delivery-coverage';
+import { localizedField } from '@/lib/i18n/entity';
 import { hoursLines } from '@/lib/opening-hours';
 import { isSoldOut } from '@/lib/product-availability';
 import { offerPrice } from '@/lib/pricing';
@@ -118,7 +119,7 @@ function choices(product: Product): string[] {
 
 export function productEntry(product: Product, categorySlug: string): string {
   const price = priceText(product);
-  return `### ${product.name}\n${bullets([
+  return `### ${localizedField(product, 'name', product.name, 'en')}\n${bullets([
     price && `Price: ${price}`,
     ...choices(product),
     isSoldOut(product) && 'Availability: sold out right now',

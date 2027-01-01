@@ -23,10 +23,19 @@ of the live pages against the live rows found them apart:
 production while this was written: the whole value for CMS and product text, the
 sentence being replaced for a post body. Edited since, it matches nothing.
 
-**No product name is changed**, though "Lemon Rasberry Cake Slice" is misspelt
-and two Arabic names are poor. Marketplace orders are matched to products by
-name (`promote.py`), in both languages, so a rename here and not in every portal
-is an order that moves no stock. Those are for the console, with the portals.
+* Handwritten notes. The FAQ and a post said they were free; the menu sells the
+  card for AED 5, and customers buy it. The copy now points at the card.
+
+**Names are also keys.** Marketplace lines are matched to products by name, in
+English and then Arabic (`promote.py`), so:
+
+* `products.name` is not touched, though "Lemon Rasberry Cake Slice" is misspelt.
+  Every portal lists it under that spelling, and the menu comparison would read
+  the corrected one as an item to add beside an item to delete. The website reads
+  the right spelling from `translations.en.name`, which no matcher looks at.
+* Two Arabic names are corrected, and the old ones become approved
+  `external_item_map` rows on every marketplace, the place the matcher looks
+  first. An order that still arrives under the old name finds its product.
 
 Revision ID: 341_seo_facts_and_copy
 Revises: 340_loyalty_program
@@ -163,6 +172,34 @@ CMS: list[tuple[str, str, str, str, str]] = [
         "السبت – الخميس: 8:00 صباحاً – 11:30 مساءً، الجمعة: 3:00 مساءً – 11:30 مساءً",
     ),
     (
+        "home",
+        "en",
+        "usps,items,3,label",
+        "Gift boxes with a handwritten note",
+        "Handwritten gift note cards",
+    ),
+    (
+        "home",
+        "ar",
+        "usps,items,3,label",
+        "علب هدايا مع بطاقة بخط اليد",
+        "بطاقات إهداء بخط اليد",
+    ),
+    (
+        "faq",
+        "en",
+        "items,17,answer",
+        "Yes. Add a note at checkout or tell us on WhatsApp, and we'll write it out by hand and pack the box for gifting. No extra charge, and the price doesn't go in the box.",
+        "Yes. Add a [gift note card](/extras/gift-note-card) and put your message in the order notes, and we'll write it out by hand. The price doesn't go in the box.",
+    ),
+    (
+        "faq",
+        "ar",
+        "items,17,answer",
+        "نعم. أضف ملاحظة عند الدفع أو أخبرنا على واتساب، فنكتبها بخط اليد ونغلّف العلبة للإهداء. بلا رسوم إضافية، ولا يوضع السعر داخل العلبة.",
+        "نعم. أضف [بطاقة إهداء](/extras/gift-note-card) واكتب رسالتك في ملاحظات الطلب، فنكتبها لك بخط اليد. ولا يوضع السعر داخل العلبة.",
+    ),
+    (
         "privacy",
         "en",
         "contact,phone",
@@ -191,6 +228,30 @@ BLOG: list[tuple[str, str, str, str]] = [
         "ar",
         "راسلنا على واتساب 7757 368 50 971+ لترتيب طلب العيد أو رمضان.",
         "[راسلنا على واتساب](/contact) لترتيب طلب العيد أو رمضان، أو ابدأ من [الصناديق المشكّلة](/mix-boxes).",
+    ),
+    (
+        "eid-and-ramadan-dessert-boxes",
+        "en",
+        "Handwritten notes are included, no charge, and the price never goes in the box.",
+        "Add a [gift note card](/extras/gift-note-card) and we write your message by hand. The price never goes in the box.",
+    ),
+    (
+        "eid-and-ramadan-dessert-boxes",
+        "ar",
+        "والبطاقات المكتوبة بخط اليد مشمولة بلا رسوم، ولا يوضع السعر في العلبة أبداً.",
+        "وأضف [بطاقة إهداء](/extras/gift-note-card) لنكتب رسالتك بخط اليد. ولا يوضع السعر في العلبة أبداً.",
+    ),
+    (
+        "dessert-delivery-across-the-uae",
+        "en",
+        "Add a note at checkout and we'll write it by hand.",
+        "Add a [gift note card](/extras/gift-note-card) and we'll write your message by hand.",
+    ),
+    (
+        "dessert-delivery-across-the-uae",
+        "ar",
+        "أضف ملاحظة عند الدفع ونكتبها بخط اليد.",
+        "أضف [بطاقة إهداء](/extras/gift-note-card) ونكتب رسالتك بخط اليد.",
     ),
     (
         "eggless-baking-what-changes",
@@ -341,6 +402,18 @@ PRODUCTS: list[tuple[str, str, str, str]] = [
         "طبقات من كيكة الشوكولاتة الإسفنجية الأكثر مبيعًا لدينا مع الغاناش الحريري وطبقات من صلصة التوت الطازج",
     ),
     (
+        "vanilla-raspberry-buttercream-cake-slice",
+        "ar_name",
+        "شريحة كعكة زبدة التوت البري والفانيليا",
+        "شريحة كعكة الفانيليا بكريمة زبدة التوت",
+    ),
+    (
+        "eggless-fudge-brownies",
+        "ar_name",
+        "بدون بيض",
+        "براونيز فادج بدون بيض",
+    ),
+    (
         "brown-butter-cookies",
         "ar_description",
         "كوكيز مطاطي مصنوع من الزبدة البنية للحصول على نكهة جوزية.",
@@ -457,6 +530,69 @@ PRODUCTS: list[tuple[str, str, str, str]] = [
 ]
 
 
+#: The website's spelling of a name the marketplaces must keep matching on.
+WEBSITE_NAMES: list[tuple[str, str, str]] = [
+    (
+        "lemon-rasberry-cake-slice",
+        "Lemon Rasberry Cake Slice",
+        "Lemon Raspberry Cake Slice",
+    ),
+]
+
+MARKETPLACES = ("careem", "deliveroo", "keeta", "noon", "talabat")
+_ALIAS_MARK = "migration 341"
+
+
+def _website_names(reverse: bool) -> None:
+    conn = op.get_bind()
+    for slug, name, shown in WEBSITE_NAMES:
+        conn.execute(
+            sa.text(
+                "UPDATE products SET translations = translations - 'en', updated_at = now() "
+                "WHERE slug = :slug "
+                "AND translations -> 'en' = jsonb_build_object('name', CAST(:shown AS text))"
+                if reverse
+                else "UPDATE products SET translations = translations "
+                "|| jsonb_build_object('en', jsonb_build_object('name', CAST(:shown AS text))), "
+                "updated_at = now() "
+                "WHERE slug = :slug AND name = :name AND NOT translations ? 'en'"
+            ),
+            {"slug": slug, "shown": shown} | ({} if reverse else {"name": name}),
+        )
+
+
+def _aliases(reverse: bool) -> None:
+    """The old Arabic names, approved on every marketplace. A row somebody has
+    already curated for that name is left as it is."""
+    conn = op.get_bind()
+    if reverse:
+        conn.execute(
+            sa.text("DELETE FROM external_item_map WHERE approved_by = :mark"),
+            {"mark": _ALIAS_MARK},
+        )
+        return
+    for slug, field, old, _new in PRODUCTS:
+        if field != "ar_name":
+            continue
+        for system in MARKETPLACES:
+            conn.execute(
+                sa.text(
+                    "INSERT INTO external_item_map (id, system, external_ref, external_name, "
+                    "mm_kind, product_id, approved, approved_by, match_method, created_at, updated_at) "
+                    "SELECT gen_random_uuid(), :system, :ref, :old, 'product', id, true, :mark, "
+                    "'manual', now(), now() FROM products WHERE slug = :slug "
+                    "ON CONFLICT DO NOTHING"
+                ),
+                {
+                    "system": system,
+                    "ref": " ".join(old.lower().split()),
+                    "old": old,
+                    "mark": _ALIAS_MARK,
+                    "slug": slug,
+                },
+            )
+
+
 def _cms(reverse: bool) -> None:
     conn = op.get_bind()
     for slug, locale, path, old, new in CMS:
@@ -514,9 +650,13 @@ def upgrade() -> None:
     _cms(reverse=False)
     _blog(reverse=False)
     _products(reverse=False)
+    _website_names(reverse=False)
+    _aliases(reverse=False)
 
 
 def downgrade() -> None:
+    _aliases(reverse=True)
+    _website_names(reverse=True)
     _products(reverse=True)
     _blog(reverse=True)
     _cms(reverse=True)

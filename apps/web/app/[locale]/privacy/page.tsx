@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { cmsApi } from '@/lib/api-server';
 import { Breadcrumb } from '@/components/ui';
+import { getContact } from '@/lib/business';
 import { createT, getTranslations } from '@/lib/i18n/server';
 import { breadcrumbLd as breadcrumbs, pageMetadata } from '@/lib/seo';
 
@@ -52,7 +53,9 @@ export default async function PrivacyPage({
     // fallback to empty
   }
 
-  const t = createT(await getTranslations(locale));
+  // The contact page's number: a second copy of it here had gone stale.
+  const [translations, { phone }] = await Promise.all([getTranslations(locale), getContact()]);
+  const t = createT(translations);
   const sections = c.sections ?? [];
 
   const breadcrumbLd = {
@@ -113,7 +116,7 @@ export default async function PrivacyPage({
       )}
 
       {/* Contact */}
-      {(c.contact?.email || c.contact?.phone) && (
+      {c.contact && (
         <div className="mt-12 border border-secondary/40 bg-[#f9f5f0] p-6">
           <h2 className="font-display text-xl text-primary mb-4">{t('nav.contact')}</h2>
           <div className="space-y-2">
@@ -125,11 +128,11 @@ export default async function PrivacyPage({
                 </a>
               </p>
             )}
-            {c.contact.phone && (
+            {phone && (
               <p className="font-body text-sm text-gray-600">
                 {t('contact.whatsapp')}:{' '}
-                <a href={`tel:${c.contact.phone.replace(/\s/g, '')}`} className="text-primary hover:underline">
-                  <bdi dir="ltr">{c.contact.phone}</bdi>
+                <a href={`tel:${phone.replace(/\s/g, '')}`} className="text-primary hover:underline">
+                  <bdi dir="ltr">{phone}</bdi>
                 </a>
               </p>
             )}

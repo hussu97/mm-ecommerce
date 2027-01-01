@@ -1,4 +1,5 @@
 import { RSC_API_BASE } from '@/lib/api-server';
+import { localizedField } from '@/lib/i18n/entity';
 import type { ProductListResponse, Category } from '@/lib/types';
 
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://meltingmomentscakes.com';
@@ -65,7 +66,7 @@ export async function GET() {
           url =>
             `    <image:image>
       <image:loc>${escapeXml(url)}</image:loc>
-      <image:title>${escapeXml(p.name)}</image:title>
+      <image:title>${escapeXml(localizedField(p, 'name', p.name, 'en'))}</image:title>
     </image:image>`,
         )
         .join('\n');

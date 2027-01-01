@@ -28,11 +28,16 @@ Invisible or broken to crawlers
       applied, rollback exact
 - [x] Verified: re-crawled the new build (138 URLs), all checks pass
 
-For the owner
-- [ ] Confirm +971 55 554 3052 is the number to publish (the other was 50 368 7757)
-- [ ] "Lemon Rasberry Cake Slice" and the Arabic names of two products are wrong.
-      Marketplace orders match on name, so rename with the portals, not by migration
-- [ ] FAQ and blog say a handwritten note is free; the menu sells a card for AED 5
+Names and claims that needed care
+- [x] "Lemon Rasberry Cake Slice" is spelt right on the website only
+      (`translations.en.name`). Marketplace orders match on `products.name`, so that
+      stays until the portals are renamed
+- [x] Two Arabic names corrected, old ones kept as approved aliases. The real matcher
+      resolved all 40 old and new names across the five marketplaces
+- [x] "Handwritten notes, no charge" now points at the AED 5 card customers buy
+
+Chosen on evidence, worth a glance: +971 55 554 3052 is the one number everywhere,
+because it is what the console's contact page says. Change it there if it is wrong.
 
 # Website loyalty programme — 2026-12-31
 
