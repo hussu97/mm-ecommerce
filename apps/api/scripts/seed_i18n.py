@@ -975,6 +975,17 @@ EN_TRANSLATIONS: list[tuple[str, str, str]] = [
     # faq
     ("faq", "help_centre", "Help Centre"),
     ("faq", "still_have_questions", "Still have questions?"),
+    # blog
+    ("blog", "title", "Journal"),
+    (
+        "blog",
+        "subtitle",
+        "Baking notes, delivery guides and ordering advice from the Sharjah kitchen.",
+    ),
+    ("blog", "empty", "No posts yet. Check back soon."),
+    ("blog", "read_more", "Read more"),
+    ("blog", "byline", "By Fatema Abbasi"),
+    ("blog", "back", "Back to Journal"),
     # track
     ("track", "title", "Track Your Order"),
     ("track", "subtitle", "Enter your order number and email to check the status."),
@@ -1821,6 +1832,17 @@ AR_TRANSLATIONS: list[tuple[str, str, str]] = [
     # faq
     ("faq", "help_centre", "مركز المساعدة"),
     ("faq", "still_have_questions", "لا تزال لديك أسئلة؟"),
+    # blog
+    ("blog", "title", "المدونة"),
+    (
+        "blog",
+        "subtitle",
+        "ملاحظات عن الخبز وأدلة للتوصيل ونصائح للطلب من مطبخ الشارقة.",
+    ),
+    ("blog", "empty", "لا توجد مقالات بعد. عد إلينا قريباً."),
+    ("blog", "read_more", "اقرأ المزيد"),
+    ("blog", "byline", "بقلم فاطمة عباسي"),
+    ("blog", "back", "العودة إلى المدونة"),
     # track
     ("track", "title", "تتبع طلبك"),
     ("track", "subtitle", "أدخل رقم طلبك وبريدك الإلكتروني للاطلاع على الحالة."),
