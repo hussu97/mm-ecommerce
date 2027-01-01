@@ -19,6 +19,7 @@ from app.models.user import User
 # shape; re-exported here because this is where they have always been imported
 # from. See `app/schemas/delivery.py`.
 from app.schemas.delivery import (  # noqa: F401
+    DeliveryBandResponse,
     DeliveryEstimateResponse,
     DeliveryQuoteResponse,
 )
@@ -123,6 +124,13 @@ class DeliveryCalculateResponse(BaseModel):
 async def get_rates(db: AsyncSession = Depends(get_db)):
     """The free-delivery threshold, the pickup fee and the outside-every-zone fee."""
     return await delivery_service.get_delivery_rates(db)
+
+
+@router.get("/coverage", response_model=list[DeliveryBandResponse])
+@limiter.limit("60/minute")
+async def delivery_coverage(request: Request, db: AsyncSession = Depends(get_db)):
+    """Delivery fees and free-delivery baskets by emirate, off the live map."""
+    return await delivery_service.coverage(db)
 
 
 @router.post("/calculate", response_model=DeliveryCalculateResponse)

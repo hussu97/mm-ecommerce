@@ -102,10 +102,9 @@ async def list_pickup_points(db: AsyncSession = Depends(get_db)):
     branches = await fulfilment_service.pickup_branches(db)
     out: list[PickupBranchResponse] = []
     for branch in branches:
-        window = branch_hours_service.effective_window(
-            await branch_hours_service.schedule(db, branch.id), today
-        )
-        out.append(PickupBranchResponse.of(branch, window))
+        schedule = await branch_hours_service.schedule(db, branch.id)
+        window = branch_hours_service.effective_window(schedule, today)
+        out.append(PickupBranchResponse.of(branch, window, schedule))
     return out
 
 

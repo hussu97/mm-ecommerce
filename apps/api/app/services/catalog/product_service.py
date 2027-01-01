@@ -217,8 +217,10 @@ async def get_all(
     list to what that kitchen can make. Ignored for staff, who are not shopping.
 
     `include_unavailable` lists every product that has a page, sold out or not
-    (`website_product_page_clause`) — for the sitemap and for prerendering,
-    which enumerate pages rather than show a shopper what they can buy.
+    (`website_product_page_clause`) — for the sitemap, prerendering and the
+    `llms-full.txt` catalogue, which enumerate pages rather than show a shopper
+    what they can buy. Each row's `is_available` says which it is, as on
+    `get_by_slug`.
     """
     # Built in two halves on purpose. Everything that decides *which* rows match
     # goes on `stmt`; the ordering and the eager loads go on afterwards, and only
@@ -253,6 +255,8 @@ async def get_all(
         if staff:
             web_clauses = (sells_on(WEB_CHANNEL), active_website_category_clause())
         elif include_unavailable:
+            union_ids = await resolve_union_ids(db, branch_id, branch_ids=branch_ids)
+            shopper, shopper_union = True, union_ids
             web_clauses = website_product_page_clause()
         else:
             # Resolved once, for both the count and the page below.
@@ -336,6 +340,25 @@ async def get_all(
 
     responses = [ProductResponse.model_validate(p) for p in products]
     if shopper:
+        if include_unavailable and responses:
+            on_sale = set(
+                (
+                    await db.execute(
+                        select(Product.id).where(
+                            Product.id.in_([r.id for r in responses]),
+                            website_availability_clause(
+                                branch_id,
+                                branch_ids=branch_ids,
+                                union_ids=shopper_union,
+                            ),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for response in responses:
+                response.is_available = response.id in on_sale
         await _mark_sold_out_options(
             db, responses, branch_id=branch_id, union_ids=shopper_union
         )

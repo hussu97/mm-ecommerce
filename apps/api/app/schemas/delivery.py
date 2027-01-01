@@ -21,6 +21,24 @@ class DeliveryEstimateResponse(BaseModel):
     precision: str
 
 
+class DeliveryBandResponse(BaseModel):
+    """One emirate at one speed: what delivery costs there, as a range."""
+
+    #: The emirate, never the operational zone — `public_zone_name`'s rule.
+    emirate: str
+    #: `express` is the same day, `next_day` is not. As `DeliveryAreaResponse`.
+    speed: str
+    #: The cheapest and dearest zone in the band. Null when any of it is priced
+    #: from a live courier quote, where no figure can be published.
+    fee_min: float | None = None
+    fee_max: float | None = None
+    #: The basket that earns free delivery, over the zones that charge at all.
+    #: Null when some zone in the band never waives its fee. Both zero when the
+    #: whole band is free at any basket.
+    free_from_min: float | None = None
+    free_from_max: float | None = None
+
+
 class DeliveryQuoteResponse(BaseModel):
     #: Null until there is something to price — no pin yet, or a pin nothing can
     #: be delivered to. `serviceable` is what tells the two apart.

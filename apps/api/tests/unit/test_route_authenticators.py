@@ -94,6 +94,7 @@ PUBLIC: set[tuple[str, str]] = {
     ("GET", "/rates"),
     ("POST", "/calculate"),
     ("GET", "/area"),
+    ("GET", "/coverage"),  # fee ranges by emirate, for the FAQ and search engines
     # ── Public content ───────────────────────────────────────────────────────
     ("GET", "/languages"),
     ("GET", "/translations/{locale}"),

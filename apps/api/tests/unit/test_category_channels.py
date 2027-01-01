@@ -102,6 +102,8 @@ async def test_admin_still_sees_every_category_and_the_whole_catalogue():
 async def test_a_hidden_category_is_not_reachable_by_guessing_its_url():
     """Filtering the list but not the detail page still serves the empty page."""
     db = _capturing_db([(_category(), 0)])
+    # Not merely sold out: no product in it has a page on the website.
+    db.scalar = AsyncMock(return_value=None)
 
     with pytest.raises(NotFoundError):
         await category_service.get_by_slug(db, "coffee")

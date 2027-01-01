@@ -13693,6 +13693,69 @@
         "title": "DeliveryAreaResponse",
         "type": "object"
       },
+      "DeliveryBandResponse": {
+        "description": "One emirate at one speed: what delivery costs there, as a range.",
+        "properties": {
+          "emirate": {
+            "title": "Emirate",
+            "type": "string"
+          },
+          "fee_max": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fee Max"
+          },
+          "fee_min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fee Min"
+          },
+          "free_from_max": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Free From Max"
+          },
+          "free_from_min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Free From Min"
+          },
+          "speed": {
+            "title": "Speed",
+            "type": "string"
+          }
+        },
+        "required": [
+          "emirate",
+          "speed"
+        ],
+        "title": "DeliveryBandResponse",
+        "type": "object"
+      },
       "DeliveryCalculateRequest": {
         "properties": {
           "delivery_method": {
@@ -24992,6 +25055,30 @@
         "title": "OpenOrderRequest",
         "type": "object"
       },
+      "OpeningHoursResponse": {
+        "description": "One weekday's trading window. A weekday that is missing is closed.",
+        "properties": {
+          "closes": {
+            "title": "Closes",
+            "type": "string"
+          },
+          "opens": {
+            "title": "Opens",
+            "type": "string"
+          },
+          "weekday": {
+            "title": "Weekday",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "weekday",
+          "opens",
+          "closes"
+        ],
+        "title": "OpeningHoursResponse",
+        "type": "object"
+      },
       "OrderAdminDetails": {
         "description": "The admin-only enrichment for the order-details page: the branch, the\nmarketplace payment type, the internal note, the per-tender payment\nbreakdown, and the unified status timeline. Kept off the customer-facing\n`OrderResponse` so widening it never leaks admin context.",
         "properties": {
@@ -29597,6 +29684,14 @@
           "reference": {
             "title": "Reference",
             "type": "string"
+          },
+          "weekly_hours": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/OpeningHoursResponse"
+            },
+            "title": "Weekly Hours",
+            "type": "array"
           }
         },
         "required": [
@@ -56766,6 +56861,18 @@
             }
           },
           {
+            "description": "Also list website categories whose every product is sold out. For the sitemap, which enumerates pages; the nav leaves it off.",
+            "in": "query",
+            "name": "include_unavailable",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Also list website categories whose every product is sold out. For the sitemap, which enumerates pages; the nav leaves it off.",
+              "title": "Include Unavailable",
+              "type": "boolean"
+            }
+          },
+          {
             "description": "The kitchen the shopper's pin resolves to. Given one, the storefront answers for what that branch can make; omitted, for what any branch can. Read `branch_id` off GET /delivery/area.",
             "in": "query",
             "name": "branch_id",
@@ -58857,6 +58964,32 @@
           }
         },
         "summary": "Calculate Delivery",
+        "tags": [
+          "Delivery"
+        ]
+      }
+    },
+    "/api/v1/delivery/coverage": {
+      "get": {
+        "description": "Delivery fees and free-delivery baskets by emirate, off the live map.",
+        "operationId": "delivery_coverage_api_v1_delivery_coverage_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DeliveryBandResponse"
+                  },
+                  "title": "Response Delivery Coverage Api V1 Delivery Coverage Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Delivery Coverage",
         "tags": [
           "Delivery"
         ]

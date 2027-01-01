@@ -12,6 +12,7 @@ from app.core.trading_hours import DELIVERY_TIMEZONE
 from app.models.cart import Cart
 from app.models.delivery_settings import DeliverySettings
 from app.models.order import DeliveryMethodEnum
+from app.schemas.delivery import DeliveryBandResponse
 from app.services.couriers import courier_service, lalamove_service
 from app.services.delivery import delivery_promise, delivery_zone_service
 from app.services.delivery.delivery_zone_service import Zone
@@ -21,6 +22,7 @@ __all__ = [
     "DeliveryPrice",
     "UnserviceableAreaError",
     "calculate_fee",
+    "coverage",
     "price",
     "public_zone_name",
     "quote",
@@ -599,6 +601,54 @@ async def quote_priced(
         ),
     }
     return payload, priced
+
+
+async def coverage(db: AsyncSession) -> list[DeliveryBandResponse]:
+    """
+    What delivery costs across the country, read off the active map.
+
+    For the surfaces that have to state a fee with no pin to price: the FAQ, the
+    structured data and the `llms*.txt` files. Each of those held its own typed
+    copy, and when the map was redrawn they went on publishing the old one:
+    "free anywhere in Sharjah" while the checkout charged AED 10.
+
+    Ranges by emirate and speed, and no zone names: the same line
+    `public_zone_name` draws. A customer with an address still gets the real
+    figure from `/area` or the quote.
+    """
+    bands: dict[tuple[str, str], list[Zone]] = {}
+    for zone in await delivery_zone_service.get_active_zones(db):
+        emirate = public_zone_name(zone.name)
+        if emirate is None:
+            continue
+        speed = "express" if zone.books_itself else "next_day"
+        bands.setdefault((emirate, speed), []).append(zone)
+
+    out: list[DeliveryBandResponse] = []
+    for (emirate, speed), zones in bands.items():
+        band = DeliveryBandResponse(emirate=emirate, speed=speed)
+        if not any(z.is_dynamic for z in zones):
+            fees = [float(z.delivery_fee) for z in zones]
+            band.fee_min, band.fee_max = min(fees), max(fees)
+            charging = [z for z in zones if z.delivery_fee > 0]
+            if all(
+                z.free_delivery_eligible and z.free_delivery_threshold is not None
+                for z in charging
+            ):
+                thresholds = [float(z.free_delivery_threshold) for z in charging]
+                band.free_from_min = min(thresholds, default=0.0)
+                band.free_from_max = max(thresholds, default=0.0)
+        out.append(band)
+    # Same-day first, then cheapest: the order a reader wants the list in.
+    return sorted(
+        out,
+        key=lambda b: (
+            b.speed != "express",
+            b.fee_max is None,
+            b.fee_max or 0,
+            b.emirate,
+        ),
+    )
 
 
 async def get_delivery_rates(db: AsyncSession) -> dict:

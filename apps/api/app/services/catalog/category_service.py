@@ -11,6 +11,7 @@ from app.services.catalog import menu_group_service
 from app.services.catalog.storefront_visibility import (
     resolve_union_ids,
     website_availability_clause,
+    website_product_page_clause,
 )
 
 # Imported from the module, not the package: `app.services.__init__` is still
@@ -70,6 +71,24 @@ __all__ = [
     "product_slugs",
     "update",
 ]
+
+
+def _has_product_page():
+    """
+    Whether a category holds any product with a page on the website.
+
+    What decides that the category's own URL exists, as opposed to whether the
+    nav links to it. The two used to be one rule, so a category whose last item
+    sold out answered 404 until the kitchen restocked: Eggless is one product,
+    and it dropped out of the search index with every stockout.
+    `website_product_page_clause` is the same fix, one level down.
+    """
+    return (
+        select(Product.id)
+        .where(Product.category_id == Category.id, *website_product_page_clause())
+        .correlate(Category)
+        .exists()
+    )
 
 
 def _countable_products(channel: str, branch_id=None, branch_ids=None, union_ids=None):
@@ -145,7 +164,12 @@ async def get_all(
     channel: str | None = None,
     branch_id=None,
     branch_ids=None,
+    include_unavailable: bool = False,
 ) -> list[CategoryResponse]:
+    """
+    `include_unavailable` lists every website category that has a page, sold out
+    or not (`_has_product_page`). For the sitemap, as on the product list.
+    """
     channel = resolve_channel(channel, include_inactive)
     union_ids = (
         await resolve_union_ids(db, branch_id, branch_ids=branch_ids)
@@ -162,7 +186,9 @@ async def get_all(
     )
     if not include_inactive:
         stmt = stmt.where(Category.is_active == True)  # noqa: E712
-    if _hides_empty(channel):
+    if include_unavailable and channel == WEB_CHANNEL:
+        stmt = stmt.where(_has_product_page())
+    elif _hides_empty(channel):
         stmt = stmt.having(func.count(Product.id) > 0)
 
     result = await db.execute(stmt)
@@ -205,9 +231,14 @@ async def get_by_slug(
     cat, count = row
     if not include_inactive and not cat.is_active:
         raise NotFoundError(f"Category '{slug}' not found")
-    # A category the listing hides must not be reachable by guessing its URL.
+    # A category the listing hides must not be reachable by guessing its URL,
+    # unless it is only sold out: that one still has its page on the website.
     if _hides_empty(channel) and not count:
-        raise NotFoundError(f"Category '{slug}' not found")
+        has_page = channel == WEB_CHANNEL and await db.scalar(
+            select(Category.id).where(Category.id == cat.id, _has_product_page())
+        )
+        if not has_page:
+            raise NotFoundError(f"Category '{slug}' not found")
     response = CategoryResponse.model_validate(cat)
     response.product_count = count or 0
     return response

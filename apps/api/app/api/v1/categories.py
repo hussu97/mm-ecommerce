@@ -68,6 +68,13 @@ async def list_categories(
             "the register can actually sell. 'all' is the console's view."
         ),
     ),
+    include_unavailable: bool = Query(
+        False,
+        description=(
+            "Also list website categories whose every product is sold out. For "
+            "the sitemap, which enumerates pages; the nav leaves it off."
+        ),
+    ),
     branch: uuid.UUID | None = Depends(browsing_branch),
     branch_ids: list[uuid.UUID] | None = Depends(browsing_branch_ids),
     db: AsyncSession = Depends(get_db_lazy),
@@ -97,7 +104,11 @@ async def list_categories(
         else str(branch or "any")
     )
     cache_key = _CACHE_KEY.format(channel=f"{resolved}:{branch_token}")
-    cacheable = not include_inactive and resolved in _CACHED_CHANNELS
+    cacheable = (
+        not include_inactive
+        and not include_unavailable
+        and resolved in _CACHED_CHANNELS
+    )
 
     if cacheable:
         # Public path only: let the CDN hold it, and (via get_db_lazy) take no
@@ -113,6 +124,7 @@ async def list_categories(
         channel=resolved,
         branch_id=branch,
         branch_ids=branch_ids,
+        include_unavailable=include_unavailable,
     )
 
     if cacheable:

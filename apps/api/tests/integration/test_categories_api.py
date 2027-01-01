@@ -72,6 +72,7 @@ class TestCategoriesEndpoints:
             # so the count falls back to the website-delivery union.
             "branch_id": None,
             "branch_ids": None,
+            "include_unavailable": False,
         }
 
     async def test_get_category_by_slug_not_found_returns_404(self, client):

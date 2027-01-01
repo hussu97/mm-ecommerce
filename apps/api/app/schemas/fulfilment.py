@@ -23,7 +23,16 @@ from app.models.branch import Branch
 if TYPE_CHECKING:  # pragma: no cover — typing only, see the module docstring
     from app.services.delivery.fulfilment_service import Fulfilment
 
-__all__ = ["FulfilmentResponse", "PickupBranchResponse"]
+__all__ = ["FulfilmentResponse", "OpeningHoursResponse", "PickupBranchResponse"]
+
+
+class OpeningHoursResponse(BaseModel):
+    """One weekday's trading window. A weekday that is missing is closed."""
+
+    #: 0=Sunday … 6=Saturday, as `BranchWeeklyHours.weekday`.
+    weekday: int
+    opens: str
+    closes: str
 
 
 class PickupBranchResponse(BaseModel):
@@ -55,10 +64,17 @@ class PickupBranchResponse(BaseModel):
     #: single-window column of its own. None until a schedule is entered.
     opening_from: str | None = None
     opening_to: str | None = None
+    #: The whole week, for a page that states the opening hours rather than
+    #: today's. Empty until a schedule is entered, or when the caller did not
+    #: read one.
+    weekly_hours: list[OpeningHoursResponse] = []
 
     @classmethod
     def of(
-        cls, branch: Branch, window: tuple[str, str] | None = None
+        cls,
+        branch: Branch,
+        window: tuple[str, str] | None = None,
+        schedule: dict[int, tuple[str, str]] | None = None,
     ) -> "PickupBranchResponse":
         return cls(
             id=branch.id,
@@ -75,6 +91,10 @@ class PickupBranchResponse(BaseModel):
             maps_url=branch.maps_url,
             opening_from=window[0] if window else None,
             opening_to=window[1] if window else None,
+            weekly_hours=[
+                OpeningHoursResponse(weekday=day, opens=opens, closes=closes)
+                for day, (opens, closes) in sorted((schedule or {}).items())
+            ],
         )
 
 

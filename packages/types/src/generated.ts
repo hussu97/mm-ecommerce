@@ -3233,6 +3233,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/delivery/coverage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Delivery Coverage
+         * @description Delivery fees and free-delivery baskets by emirate, off the live map.
+         */
+        get: operations["delivery_coverage_api_v1_delivery_coverage_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/delivery/quote": {
         parameters: {
             query?: never;
@@ -15381,6 +15401,24 @@ export interface components {
             /** Zone Name */
             zone_name?: string | null;
         };
+        /**
+         * DeliveryBandResponse
+         * @description One emirate at one speed: what delivery costs there, as a range.
+         */
+        DeliveryBandResponse: {
+            /** Emirate */
+            emirate: string;
+            /** Fee Max */
+            fee_max?: number | null;
+            /** Fee Min */
+            fee_min?: number | null;
+            /** Free From Max */
+            free_from_max?: number | null;
+            /** Free From Min */
+            free_from_min?: number | null;
+            /** Speed */
+            speed: string;
+        };
         /** DeliveryCalculateRequest */
         DeliveryCalculateRequest: {
             delivery_method: components["schemas"]["DeliveryMethodEnum"];
@@ -19223,6 +19261,18 @@ export interface components {
             till_id?: string | null;
         };
         /**
+         * OpeningHoursResponse
+         * @description One weekday's trading window. A weekday that is missing is closed.
+         */
+        OpeningHoursResponse: {
+            /** Closes */
+            closes: string;
+            /** Opens */
+            opens: string;
+            /** Weekday */
+            weekday: number;
+        };
+        /**
          * OrderAdminDetails
          * @description The admin-only enrichment for the order-details page: the branch, the
          *     marketplace payment type, the internal note, the per-tender payment
@@ -20786,6 +20836,11 @@ export interface components {
             phone?: string | null;
             /** Reference */
             reference: string;
+            /**
+             * Weekly Hours
+             * @default []
+             */
+            weekly_hours: components["schemas"]["OpeningHoursResponse"][];
         };
         /**
          * PickupContactCreate
@@ -31797,6 +31852,8 @@ export interface operations {
                 include_inactive?: boolean;
                 /** @description Which catalogue to count against. 'web' is the storefront and is the default; the terminal asks for 'pos', which counts only what the register can actually sell. 'all' is the console's view. */
                 channel?: ("web" | "pos" | "all") | null;
+                /** @description Also list website categories whose every product is sold out. For the sitemap, which enumerates pages; the nav leaves it off. */
+                include_unavailable?: boolean;
                 /** @description The kitchen the shopper's pin resolves to. Given one, the storefront answers for what that branch can make; omitted, for what any branch can. Read `branch_id` off GET /delivery/area. */
                 branch_id?: string | null;
                 /** @description The polygon the shopper's pin resolves to. Given one, the storefront narrows its union to exactly the branches that can serve that pin; omitted, it shows the whole website-delivery union. Read the polygon id off GET /delivery/area. */
@@ -32986,6 +33043,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delivery_coverage_api_v1_delivery_coverage_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryBandResponse"][];
                 };
             };
         };
