@@ -65,7 +65,7 @@ export async function generateMetadata({
     title:
       locale === 'ar'
         ? 'القائمة — براوني وكوكيز وكيك وحلويات'
-        : 'Menu — Brownies, Cookies, Cakes & Desserts',
+        : 'Menu — Brownies, Cookies, Cakes, Desserts',
     description,
     // A filtered list is the category page again, so only the plain one pages.
     page: category ? 1 : pageNumber(page),

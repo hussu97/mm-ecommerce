@@ -26,7 +26,7 @@ export const BRAND_NAME: Record<Lang, string> = {
 const OG_LOCALE: Record<Lang, string> = { en: 'en_AE', ar: 'ar_AE' };
 
 /** Roughly where Google cuts a title on a desktop result. */
-const TITLE_MAX = 68;
+const TITLE_MAX = 65;
 
 /**
  * The page's own title, then the brand where there is room for it. A long blog
