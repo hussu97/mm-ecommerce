@@ -1,3 +1,39 @@
+# SEO and AI-search (GEO) audit and fixes — 2027-01-01
+
+Method: crawled all 136 live sitemap URLs, read them as the AI crawlers do (no
+JavaScript), and compared every stated fact with the production rows.
+
+Wrong facts being published
+- [x] `llms-full.txt` priced 23 products "AED 0.00" (`base_price`, not sizes)
+- [x] Delivery fees: "free anywhere in Sharjah" and four other figures were the old
+      map's. Now read from `GET /delivery/coverage`; no surface types a fee
+- [x] Opening hours: late opening published on Sunday, it is Friday. Now the
+      branch's own schedule
+- [x] Two WhatsApp numbers across the site. Now one, the console contact page's
+- [x] Arabic contact page said Dubai; structured data had no street and a pin 260 m off
+- [x] `ai-plugin.json` pointed at an API document that does not exist
+
+Invisible or broken to crawlers
+- [x] Category pages sent their products after `</main>` in a hidden block
+- [x] A category 404'd whenever its last item sold out (Eggless is one product)
+- [x] Login, signup and password pages were indexable, three under the home title
+- [x] `og:url` on no page, `og:locale` and `og:type` missing or wrong on many
+- [x] Home `<h1>` was whichever hero slide was showing
+- [x] Titles: "All", "Brownies"; English brand on Arabic pages; 86-character posts
+- [x] Arabic pages: English breadcrumbs, labels, alt text and product descriptions
+- [x] Links that left the reader's language; no post linked to a product
+- [x] Blog printed `**bold**` with its asterisks
+
+- [x] Content migration `341`: tried on a copy of production's copy, every write
+      applied, rollback exact
+- [x] Verified: re-crawled the new build (138 URLs), all checks pass
+
+For the owner
+- [ ] Confirm +971 55 554 3052 is the number to publish (the other was 50 368 7757)
+- [ ] "Lemon Rasberry Cake Slice" and the Arabic names of two products are wrong.
+      Marketplace orders match on name, so rename with the portals, not by migration
+- [ ] FAQ and blog say a handwritten note is free; the menu sells a card for AED 5
+
 # Website loyalty programme — 2026-12-31
 
 Every 4th website order takes AED 20 off the items. Counted by phone number,

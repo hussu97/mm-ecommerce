@@ -1615,3 +1615,28 @@ orders.subtotal` for every order it touched, not only the stock it drew.
   busy mode shipped, and `ConflictError.__init__` took no `code`, so the refusal was
   a TypeError and a 500. No test raised it for real. **Rule**: a refusal a client
   branches on gets a test that triggers it and checks `code`.
+
+### [2027-01-01] A fact typed beside a comment saying "keep this in step" had not been
+- **What went wrong**: delivery fees were typed into `schema.ts`, `llms.txt`,
+  `llms-full.txt`, `ai-plugin.json` and the FAQ, each with a careful note naming the
+  migration they came from and saying they must move when the map does. The map was
+  redrawn four times in September and none of them moved. Customers and AI
+  assistants were told Sharjah was free while the checkout charged AED 10. The
+  opening hours and the phone number had gone the same way.
+- **Rule**: a published figure is read from the row that charges it, or it is not
+  published. A comment asking people to remember is the symptom. When no endpoint
+  offers the figure, add the endpoint.
+- **How to audit it**: compare the site with the database, not the site with the
+  code. The code agreed with itself perfectly.
+
+### [2027-01-01] Streaming hides content from a reader with no JavaScript
+- A `<Suspense>` boundary sends its children after `</main>` in `<div hidden>` for a
+  script to move. Google runs the script; the crawlers behind AI answers do not. The
+  page looks right in a browser and in "view source". Check what sits before
+  `</main>` in `curl` output.
+
+### [2027-01-01] A product's name is a key, in both languages
+- `promote.py` matches marketplace lines to products by `products.name` and the
+  Arabic translation. Correcting a spelling there, and not in every portal, is an
+  order that moves no stock. Grep for who matches on a column before "just" fixing
+  its text. Descriptions are safe.
