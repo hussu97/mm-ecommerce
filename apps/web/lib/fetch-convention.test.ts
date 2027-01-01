@@ -43,8 +43,6 @@ const SANCTIONED = new Set([
 const AWAITING_API_SERVER = new Set([
   join('app', 'sitemap.xml', 'route.ts'),
   join('app', 'image-sitemap.xml', 'route.ts'),
-  join('app', 'llms.txt', 'route.ts'),
-  join('app', 'llms-full.txt', 'route.ts'),
   join('app', '[locale]', 'blog', 'page.tsx'),
   join('app', '[locale]', 'blog', '[slug]', 'page.tsx'),
   join('app', '[locale]', 'search', 'page.tsx'),

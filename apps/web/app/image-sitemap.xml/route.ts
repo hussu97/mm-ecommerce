@@ -26,7 +26,7 @@ export async function GET() {
   let urls = '';
 
   // Fetch categories
-  const catRes = await fetch(`${RSC_API_BASE}/categories`, {
+  const catRes = await fetch(`${RSC_API_BASE}/categories?include_unavailable=true`, {
     cache: 'no-store',
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });

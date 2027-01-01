@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useState } from 'react';
 import { Input } from '@/components/ui/Input';
 import { Button } from '@/components/ui/Button';
@@ -11,7 +12,7 @@ import { useTranslation } from '@/lib/i18n/TranslationProvider';
 export default function SettingsPage() {
   const { user, setUser } = useAuth();
   const { addToast } = useToast();
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
 
   const [profile, setProfile] = useState({
     phone: user?.phone || '',
@@ -137,19 +138,10 @@ export default function SettingsPage() {
             <div className="border border-red-200 bg-red-50 p-4 space-y-3">
               <p className="text-sm font-medium text-red-700 font-body">{t('settings.delete_confirm')}</p>
               <p className="text-sm text-red-600 font-body">
-                To delete your account, please contact us at{' '}
-                <a href="mailto:hello@meltingmomentscakes.com" className="underline">
-                  hello@meltingmomentscakes.com
-                </a>{' '}
-                or via{' '}
-                <a
-                  href="https://wa.me/971503687757"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="underline"
-                >
-                  WhatsApp
-                </a>
+                To delete your account, please{' '}
+                <Link href={`/${locale}/contact`} className="underline">
+                  contact us
+                </Link>
                 . We&apos;ll process your request within 48 hours.
               </p>
               <Button variant="ghost" size="sm" onClick={() => setShowDeleteConfirm(false)}>

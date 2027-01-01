@@ -1,46 +1,14 @@
 'use client';
 
-import Link from 'next/link';
 import { useState } from 'react';
 import { analytics } from '@/lib/analytics';
-import { parseInlineLinks } from '@/lib/inline-links';
 import { cn } from '@/lib/utils';
 import { Icon } from '@/components/ui/Icon';
+import { InlineText } from '@/components/ui/InlineText';
 
 interface FaqItem {
   q: string;
   a: string;
-}
-
-/** An answer's `[label](/path)` links, rendered; everything else as text. */
-function Answer({ text, locale }: { text: string; locale: string }) {
-  return (
-    <>
-      {parseInlineLinks(text).map((segment, i) =>
-        segment.kind === 'text' ? (
-          segment.text
-        ) : segment.internal ? (
-          <Link
-            key={i}
-            href={`/${locale}${segment.href}`}
-            className="text-primary underline underline-offset-2 hover:opacity-80"
-          >
-            {segment.text}
-          </Link>
-        ) : (
-          <a
-            key={i}
-            href={segment.href}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-primary underline underline-offset-2 hover:opacity-80"
-          >
-            {segment.text}
-          </a>
-        ),
-      )}
-    </>
-  );
 }
 
 function AccordionItem({
@@ -58,6 +26,9 @@ function AccordionItem({
 
   return (
     <div className="border-b border-gray-200 last:border-0">
+      {/* A heading, so each question is one in the page's outline rather than
+          the label of a button. */}
+      <h2>
       <button
         onClick={() => {
           // Opening only. A close is the same question asked once, and counting
@@ -68,7 +39,7 @@ function AccordionItem({
           if (!open) analytics.faqOpened({ question, position: index });
           setOpen(o => !o);
         }}
-        className="w-full flex items-center justify-between gap-4 py-5 text-left"
+        className="w-full flex items-center justify-between gap-4 py-5 text-start"
         aria-expanded={open}
       >
         <div className="flex items-start gap-4">
@@ -84,10 +55,11 @@ function AccordionItem({
           className={cn('text-gray-400 shrink-0 transition-transform duration-200', open && 'rotate-180')}
         />
       </button>
+      </h2>
 
       <div className={cn('overflow-hidden transition-all duration-300', open ? 'max-h-96 pb-5' : 'max-h-0')}>
-        <p className="font-body text-sm text-gray-500 leading-relaxed pl-10">
-          <Answer text={answer} locale={locale} />
+        <p className="font-body text-sm text-gray-500 leading-relaxed ps-10">
+          <InlineText text={answer} locale={locale} />
         </p>
       </div>
     </div>

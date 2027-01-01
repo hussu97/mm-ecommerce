@@ -9,9 +9,7 @@ import { createT, getTranslations } from '@/lib/i18n/server';
 import { loyaltyHeadline, loyaltySentence, programParams } from '@/lib/loyalty';
 import { loyaltyOffer } from '@/lib/loyalty-schema';
 import { composeMetaDescription, splitSentences } from '@/lib/meta-description';
-import { OG_IMAGE } from '@/lib/schema';
-
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://meltingmomentscakes.com';
+import { breadcrumbLd, pageMetadata } from '@/lib/seo';
 
 const STEPS = [
   { key: 'step1', icon: 'shopping_bag' },
@@ -41,19 +39,7 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const [lead, ...rest] = splitSentences(loyaltySentence(program, lang));
   const fullTitle = `${title}: ${loyaltyHeadline(program, lang)}`;
   const description = composeMetaDescription(lead, rest);
-  return {
-    title: fullTitle,
-    description,
-    alternates: {
-      canonical: `${SITE_URL}/${locale}/loyalty`,
-      languages: {
-        en: `${SITE_URL}/en/loyalty`,
-        ar: `${SITE_URL}/ar/loyalty`,
-        'x-default': `${SITE_URL}/en/loyalty`,
-      },
-    },
-    openGraph: { title: fullTitle, description, images: [OG_IMAGE] },
-  };
+  return pageMetadata({ locale, path: '/loyalty', title: fullTitle, description });
 }
 
 /**
@@ -90,13 +76,7 @@ export default async function LoyaltyPage({ params }: Params) {
     '@context': 'https://schema.org',
     '@graph': [
       loyaltyOffer(program, locale === 'ar' ? 'ar' : 'en'),
-      {
-        '@type': 'BreadcrumbList',
-        itemListElement: [
-          { '@type': 'ListItem', position: 1, name: crumbs[0].label, item: `${SITE_URL}/${locale}` },
-          { '@type': 'ListItem', position: 2, name: title, item: `${SITE_URL}/${locale}/loyalty` },
-        ],
-      },
+      breadcrumbLd([{ name: crumbs[0].label, path: '' }, { name: title, path: '/loyalty' }], locale),
     ],
   };
 

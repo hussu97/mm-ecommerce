@@ -3,7 +3,9 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { branchesApi, cmsApi } from '@/lib/api-server';
 import { Breadcrumb } from '@/components/ui';
-import { BUSINESS_ID, FOUNDER, FOUNDER_ID } from '@/lib/schema';
+import { createT, getTranslations } from '@/lib/i18n/server';
+import { BUSINESS_ID, FOUNDER, FOUNDER_ID, SITE_URL } from '@/lib/schema';
+import { breadcrumbLd, pageMetadata } from '@/lib/seo';
 import { Icon } from '@/components/ui/Icon';
 
 interface Value {
@@ -24,7 +26,22 @@ interface AboutContent {
   seo?: { title?: string; description?: string };
 }
 
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://meltingmomentscakes.com';
+
+/** What each photograph shows, in the language of the page it is on. */
+const ALT = {
+  en: {
+    hero: 'Fatema Abbasi, founder and baker at Melting Moments Cakes, in her kitchen in Sharjah',
+    story1: 'Fatema cutting a tray of fudgy chocolate brownies in the Melting Moments kitchen',
+    story2: 'A boxed order of brownies and cookies ready for delivery across the UAE',
+    cta: 'Brownies, cookies and cookie melts from Melting Moments Cakes, Sharjah',
+  },
+  ar: {
+    hero: 'فاطمة عباسي، مؤسِّسة ملتنج مومنتس وخبّازتها، في مطبخها بالشارقة',
+    story1: 'فاطمة تقطّع صينية براوني شوكولاتة طرية في مطبخ ملتنج مومنتس',
+    story2: 'طلب براوني وكوكيز في علبته جاهز للتوصيل في أنحاء الإمارات',
+    cta: 'براوني وكوكيز وكوكي ملت من ملتنج مومنتس، الشارقة',
+  },
+};
 
 export async function generateMetadata({
   params,
@@ -32,29 +49,19 @@ export async function generateMetadata({
   params: Promise<{ locale: string }>;
 }): Promise<Metadata> {
   const { locale } = await params;
-  try {
-    const page = await cmsApi.getPage('about', locale);
-    const c = page.content as AboutContent;
-    return {
-      title: c.seo?.title ?? 'About Me',
-      description: c.seo?.description ?? '',
-      alternates: {
-        canonical: `${SITE_URL}/${locale}/about`,
-        languages: {
-          en: `${SITE_URL}/en/about`,
-          ar: `${SITE_URL}/ar/about`,
-          'x-default': `${SITE_URL}/en/about`,
-        },
-      },
-      openGraph: {
-        title: `${c.seo?.title ?? 'About Me'} | Melting Moments Cakes`,
-        description: c.seo?.description ?? '',
-        images: [{ url: '/images/photos/person_shot_1.jpg' }],
-      },
-    };
-  } catch {
-    return { title: 'About Me' };
-  }
+  // A CMS that cannot answer costs the page its description, never its
+  // canonical and language tags.
+  const seo = await cmsApi
+    .getPage('about', locale)
+    .then((page) => (page.content as AboutContent).seo)
+    .catch(() => undefined);
+  return pageMetadata({
+    locale,
+    path: '/about',
+    title: seo?.title ?? 'About Us',
+    description: seo?.description,
+    image: { url: '/images/photos/person_shot_1.jpg', alt: ALT[locale === 'ar' ? 'ar' : 'en'].hero },
+  });
 }
 
 export default async function AboutPage({
@@ -73,35 +80,39 @@ export default async function AboutPage({
 
   // Never throws: `pickupPoints` resolves to `[]` on any failure, and the
   // section below is skipped when it is empty.
-  const pickupPoints = await branchesApi.pickupPoints();
+  const [pickupPoints, translations] = await Promise.all([
+    branchesApi.pickupPoints(),
+    getTranslations(locale),
+  ]);
+  const t = createT(translations);
   const isArabic = locale === 'ar';
+  const alt = isArabic ? ALT.ar : ALT.en;
 
   const jsonLd = {
     '@context': 'https://schema.org',
     '@graph': [
       {
         ...FOUNDER,
-        description:
-          'Fatema Abbasi founded Melting Moments Cakes and still does the baking herself, in the Sharjah kitchen.',
+        description: isArabic
+          ? 'فاطمة عباسي مؤسِّسة ملتنج مومنتس، وما زالت تخبز بنفسها في مطبخ الشارقة.'
+          : 'Fatema Abbasi founded Melting Moments Cakes and still does the baking herself, in the Sharjah kitchen.',
         worksFor: { '@id': BUSINESS_ID },
         image: `${SITE_URL}/images/photos/person_shot_1.jpg`,
       },
       {
         '@type': 'AboutPage',
         '@id': `${SITE_URL}/${locale}/about`,
-        name: 'About Melting Moments Cakes',
-        description:
-          'How a bakery in Sharjah grew from baking for family into brownie, cookie and dessert delivery across the UAE.',
+        name: c.seo?.title ?? t('nav.about'),
+        description: c.seo?.description,
+        url: `${SITE_URL}/${locale}/about`,
+        inLanguage: locale,
         about: { '@id': BUSINESS_ID },
         mainEntity: { '@id': FOUNDER_ID },
       },
-      {
-        '@type': 'BreadcrumbList',
-        itemListElement: [
-          { '@type': 'ListItem', position: 1, name: 'Home', item: `${SITE_URL}/${locale}` },
-          { '@type': 'ListItem', position: 2, name: 'About', item: `${SITE_URL}/${locale}/about` },
-        ],
-      },
+      breadcrumbLd(
+        [{ name: t('breadcrumb.home'), path: '' }, { name: t('nav.about'), path: '/about' }],
+        locale,
+      ),
     ],
   };
 
@@ -118,7 +129,7 @@ export default async function AboutPage({
       <section className="relative h-[480px] sm:h-[560px]">
         <Image
           src="/images/photos/person_shot_1.jpg"
-          alt="Fatema Abbasi, founder and baker at Melting Moments Cakes, in her kitchen in Sharjah"
+          alt={alt.hero}
           fill
           sizes="100vw"
           className="object-cover object-top"
@@ -142,7 +153,7 @@ export default async function AboutPage({
 
       {/* Story Section 1 — text + photo */}
       <section className="max-w-6xl mx-auto px-4 py-16 lg:py-24">
-        <Breadcrumb items={[{ label: 'Home', href: `/${locale}` }, { label: 'About' }]} />
+        <Breadcrumb items={[{ label: t('breadcrumb.home'), href: `/${locale}` }, { label: t('nav.about') }]} />
         <div className="grid lg:grid-cols-2 gap-12 lg:gap-16 items-center">
           <div>
             {c.story_1?.label && (
@@ -166,7 +177,7 @@ export default async function AboutPage({
             <div className="relative aspect-[4/5] overflow-hidden">
               <Image
                 src={c.story_1?.image_url ?? '/images/photos/person_shot_2.png'}
-                alt="Fatema cutting a tray of fudgy chocolate brownies in the Melting Moments kitchen"
+                alt={alt.story1}
                 fill
                 sizes="(max-width: 1024px) 100vw, 50vw"
                 className="object-cover object-center"
@@ -185,7 +196,7 @@ export default async function AboutPage({
               <div className="relative aspect-[4/5] overflow-hidden">
                 <Image
                   src={c.story_2?.image_url ?? '/images/photos/person_shot_3.png'}
-                  alt="A boxed order of brownies and cookies ready for delivery across the UAE"
+                  alt={alt.story2}
                   fill
                   sizes="(max-width: 1024px) 100vw, 50vw"
                   className="object-cover object-center"
@@ -207,7 +218,7 @@ export default async function AboutPage({
               </div>
               {c.story_2?.cta_text && (
                 <Link
-                  href="/contact"
+                  href={`/${locale}/contact`}
                   className="inline-flex items-center gap-2 mt-6 text-xs font-body uppercase tracking-widest text-primary border border-primary px-5 py-2.5 hover:bg-primary hover:text-white transition-all duration-200"
                 >
                   {c.story_2.cta_text}
@@ -318,7 +329,7 @@ export default async function AboutPage({
       <section className="relative overflow-hidden">
         <Image
           src="/images/photos/person_shot_4.jpg"
-          alt="Brownies, cookies and cookie melts from Melting Moments Cakes, Sharjah"
+          alt={alt.cta}
           fill
           sizes="100vw"
           className="object-cover object-center"
@@ -330,7 +341,7 @@ export default async function AboutPage({
             {c.cta?.subtitle ?? ''}
           </p>
           <Link
-            href={c.cta?.button_link ?? '/shop'}
+            href={`/${locale}${c.cta?.button_link ?? '/all-products'}`}
             className="inline-flex items-center gap-2 font-body text-xs uppercase tracking-widest bg-white text-primary px-8 py-3.5 hover:bg-white/90 transition-all duration-200"
           >
             {c.cta?.button_text ?? 'Shop Now'}

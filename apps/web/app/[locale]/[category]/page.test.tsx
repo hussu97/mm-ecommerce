@@ -36,6 +36,7 @@ describe('category page generateMetadata', () => {
     await expect(
       generateMetadata({
         params: Promise.resolve({ locale: 'en', category: 'cat-cookiemelt' }),
+        searchParams: Promise.resolve({}),
       }),
     ).resolves.toEqual({});
   });
@@ -46,6 +47,7 @@ describe('category page generateMetadata', () => {
     await expect(
       generateMetadata({
         params: Promise.resolve({ locale: 'en', category: 'cat-cookiemelt' }),
+        searchParams: Promise.resolve({}),
       }),
     ).resolves.toEqual({});
   });
@@ -61,9 +63,12 @@ describe('category page generateMetadata', () => {
 
     const metadata = await generateMetadata({
       params: Promise.resolve({ locale: 'en', category: 'cat-cookiemelt' }),
+        searchParams: Promise.resolve({}),
     });
 
-    expect(metadata.title).toBe('Cookies');
+    expect(metadata.title).toEqual({
+      absolute: 'Cookies — Delivery in Dubai & Sharjah | Melting Moments Cakes',
+    });
     expect(metadata.alternates?.canonical).toContain('/en/cat-cookiemelt');
   });
 
@@ -73,6 +78,7 @@ describe('category page generateMetadata', () => {
     await expect(
       generateMetadata({
         params: Promise.resolve({ locale: 'en', category: 'nope' }),
+        searchParams: Promise.resolve({}),
       }),
     ).resolves.toEqual({});
   });

@@ -4,39 +4,35 @@ import type { BlogPost, BlogPostListResponse } from '@/lib/types';
 import { Breadcrumb } from '@/components/ui';
 import { RSC_API_BASE } from '@/lib/api-server';
 import { BLOG_TTL, CACHE_TAGS } from '@/lib/cache-policy';
-import { OG_IMAGE } from '@/lib/schema';
+import { withFallback } from '@/lib/i18n/fallback';
+import { createT, getTranslations } from '@/lib/i18n/server';
+import { SITE_URL } from '@/lib/schema';
+import { breadcrumbLd, pageMetadata } from '@/lib/seo';
 
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://meltingmomentscakes.com';
 const PER_PAGE = 10;
+
+const pageNumber = (value?: string) => Math.max(1, parseInt(value ?? '1', 10) || 1);
 
 export async function generateMetadata({
   params,
+  searchParams,
 }: {
   params: Promise<{ locale: string }>;
+  searchParams: Promise<{ page?: string }>;
 }): Promise<Metadata> {
   const { locale } = await params;
+  const page = pageNumber((await searchParams).page);
   const ar = locale === 'ar';
   const description = ar
     ? 'مدونة ملتنج مومنتس من مطبخنا في الشارقة — أدلة الخبز والوصفات، وكيف يعمل توصيل الحلويات في الإمارات، وماذا تطلب لكل مناسبة من أعياد الميلاد إلى رمضان.'
     : 'Notes from the Melting Moments kitchen in Sharjah — baking guides, recipes, how dessert delivery works across the UAE, and what to order for every occasion.';
-  return {
-    title: ar ? 'المدونة' : 'Blog',
+  return pageMetadata({
+    locale,
+    path: '/blog',
+    title: ar ? 'المدونة — الخبز والتوصيل والهدايا' : 'Blog — Baking, Delivery & Gifting Guides',
     description,
-    alternates: {
-      canonical: `${SITE_URL}/${locale}/blog`,
-      languages: {
-        en: `${SITE_URL}/en/blog`,
-        ar: `${SITE_URL}/ar/blog`,
-        'x-default': `${SITE_URL}/en/blog`,
-      },
-    },
-    openGraph: {
-      title: `${ar ? 'المدونة' : 'Blog'} | Melting Moments Cakes`,
-      description,
-      images: [OG_IMAGE],
-      locale: locale === 'ar' ? 'ar_AE' : 'en_AE',
-    },
-  };
+    page,
+  });
 }
 
 function formatDate(iso: string, locale: string): string {
@@ -60,7 +56,9 @@ export default async function BlogIndexPage({
 }) {
   const { locale } = await params;
   const { page: pageStr } = await searchParams;
-  const page = Math.max(1, parseInt(pageStr ?? '1', 10) || 1);
+  const page = pageNumber(pageStr);
+  const t = createT(await getTranslations(locale));
+  const crumb = locale === 'ar' ? 'المدونة' : 'Blog';
 
   let posts: BlogPost[] = [];
   let pages = 1;
@@ -88,18 +86,16 @@ export default async function BlogIndexPage({
   const jsonLd = {
     '@context': 'https://schema.org',
     '@graph': [
-      {
-        '@type': 'BreadcrumbList',
-        itemListElement: [
-          { '@type': 'ListItem', position: 1, name: 'Home', item: `${SITE_URL}/${locale}` },
-          { '@type': 'ListItem', position: 2, name: 'Blog', item: `${SITE_URL}/${locale}/blog` },
-        ],
-      },
+      breadcrumbLd(
+        [{ name: t('breadcrumb.home'), path: '' }, { name: crumb, path: '/blog' }],
+        locale,
+      ),
       ...(posts.length > 0
         ? [
             {
               '@type': 'CollectionPage',
-              name: 'Melting Moments Blog',
+              name: withFallback(t, 'blog.title', 'Journal'),
+              inLanguage: locale,
               url: `${SITE_URL}/${locale}/blog`,
               mainEntity: {
                 '@type': 'ItemList',
@@ -127,20 +123,20 @@ export default async function BlogIndexPage({
       {page < pages && <link rel="next" href={nextUrl} />}
 
       <div className="max-w-4xl mx-auto px-4 py-12">
-        <Breadcrumb items={[{ label: 'Home', href: `/${locale}` }, { label: 'Blog' }]} />
+        <Breadcrumb items={[{ label: t('breadcrumb.home'), href: `/${locale}` }, { label: crumb }]} />
 
         <header className="mb-10">
           <h1 className="font-display text-3xl sm:text-4xl text-primary uppercase tracking-widest mb-3">
-            Journal
+            {withFallback(t, 'blog.title', 'Journal')}
           </h1>
           <p className="font-body text-sm text-gray-500">
-            Stories, recipes, and inspiration from the kitchen.
+            {withFallback(t, 'blog.subtitle', 'Baking notes, delivery guides and ordering advice from the Sharjah kitchen.')}
           </p>
           <div className="h-px bg-secondary/40 mt-4" />
         </header>
 
         {posts.length === 0 ? (
-          <p className="font-body text-sm text-gray-400 py-12 text-center">No posts yet. Check back soon.</p>
+          <p className="font-body text-sm text-gray-400 py-12 text-center">{withFallback(t, 'blog.empty', 'No posts yet. Check back soon.')}</p>
         ) : (
           <div className="divide-y divide-gray-100">
             {posts.map((post) => {
@@ -172,7 +168,8 @@ export default async function BlogIndexPage({
                       </div>
                     )}
                     <span className="font-body text-xs uppercase tracking-widest text-primary inline-flex items-center gap-1 hover:underline">
-                      Read more →
+                      {withFallback(t, 'blog.read_more', 'Read more')}{' '}
+                      <span aria-hidden="true" className="inline-block rtl:rotate-180">→</span>
                     </span>
                   </Link>
                 </article>
@@ -188,23 +185,23 @@ export default async function BlogIndexPage({
                 href={page === 2 ? basePath : `${basePath}?page=${page - 1}`}
                 className="font-body text-sm text-primary uppercase tracking-widest hover:underline flex items-center gap-1"
               >
-                ← Previous
+                ← {t('common.previous')}
               </Link>
             ) : (
-              <span className="font-body text-sm text-gray-300 uppercase tracking-widest">← Previous</span>
+              <span className="font-body text-sm text-gray-300 uppercase tracking-widest">← {t('common.previous')}</span>
             )}
             <span className="font-body text-sm text-gray-500">
-              Page {page} of {pages}
+              {t('common.page_of', { page, pages })}
             </span>
             {page < pages ? (
               <Link
                 href={`${basePath}?page=${page + 1}`}
                 className="font-body text-sm text-primary uppercase tracking-widest hover:underline flex items-center gap-1"
               >
-                Next →
+                {t('common.next')} →
               </Link>
             ) : (
-              <span className="font-body text-sm text-gray-300 uppercase tracking-widest">Next →</span>
+              <span className="font-body text-sm text-gray-300 uppercase tracking-widest">{t('common.next')} →</span>
             )}
           </nav>
         )}

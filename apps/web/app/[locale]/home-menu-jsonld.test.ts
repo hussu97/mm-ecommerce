@@ -17,6 +17,14 @@ import { describe, expect, it } from 'vitest';
 import { buildJsonLd } from './page';
 import type { Category, Product } from '@/lib/types';
 
+const BUSINESS = {
+  phone: '+971 50 000 0000',
+  whatsapp: 'https://wa.me/971500000000',
+  email: 'shop@example.com',
+  pickupPoints: [],
+  coverage: [],
+};
+
 function option(id: string, price: number, is_active = true) {
   return { id, modifier_id: 'm1', name: id, translations: {}, sku: id, price, calories: null, is_active, display_order: 0 };
 }
@@ -93,7 +101,7 @@ describe("the homepage Menu schema's item prices", () => {
       ],
     });
 
-    const jsonLd = buildJsonLd([cat], [p], null, 'en');
+    const jsonLd = buildJsonLd([cat], [p], null, 'en', null, BUSINESS);
     const [offer] = menuOffers(jsonLd);
 
     expect(offer).toBeDefined();
@@ -129,7 +137,7 @@ describe("the homepage Menu schema's item prices", () => {
       ],
     });
 
-    const jsonLd = buildJsonLd([cat], [p], null, 'en');
+    const jsonLd = buildJsonLd([cat], [p], null, 'en', null, BUSINESS);
     const [offer] = menuOffers(jsonLd);
 
     expect(offer!.price).toBe('10.00');
@@ -154,7 +162,7 @@ describe("the homepage Menu schema's item prices", () => {
       ],
     });
 
-    const jsonLd = buildJsonLd([cat], [p], null, 'en');
+    const jsonLd = buildJsonLd([cat], [p], null, 'en', null, BUSINESS);
     const [offer] = menuOffers(jsonLd);
 
     expect(offer).toBeUndefined();
@@ -164,7 +172,7 @@ describe("the homepage Menu schema's item prices", () => {
     const cat = category('c1', 'cakes');
     const p = product({ category_id: 'c1', base_price: 120, product_modifiers: [] });
 
-    const jsonLd = buildJsonLd([cat], [p], null, 'en');
+    const jsonLd = buildJsonLd([cat], [p], null, 'en', null, BUSINESS);
     const [offer] = menuOffers(jsonLd);
 
     expect(offer!.price).toBe('120.00');

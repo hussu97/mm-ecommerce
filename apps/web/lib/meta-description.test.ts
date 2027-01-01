@@ -129,3 +129,9 @@ describe('splitSentences', () => {
     ]);
   });
 });
+
+it('does not add a sentence the lead already ends with', () => {
+  const lead = 'حلويات باردة من مطبخنا في الشارقة. توصيل إلى كل الإمارات.';
+  const out = categoryMetaDescription({ name: 'الحلويات', description: lead, locale: 'ar' });
+  expect(out.split('توصيل إلى كل الإمارات.')).toHaveLength(2);
+});

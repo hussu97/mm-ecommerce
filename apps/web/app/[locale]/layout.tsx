@@ -8,7 +8,9 @@ import "../globals.css";
 import { Providers } from "../providers";
 import { TranslationProvider } from "@/lib/i18n/TranslationProvider";
 import { getTranslations, getLanguages, createT } from "@/lib/i18n/server";
+import { getContact } from "@/lib/business";
 import { getActiveCategories } from "@/lib/catalogue";
+import { asLang, BRAND_NAME } from "@/lib/seo";
 import { Header } from "@/components/layout/Header";
 import { CategoryNavLinks } from "@/components/layout/CategoryNav";
 import { Footer } from "@/components/layout/Footer";
@@ -57,11 +59,17 @@ const SUPPORTED_LOCALES = (process.env.NEXT_PUBLIC_SUPPORTED_LOCALES ?? "en,ar")
  * so those four faces were downloaded and never drawn with.
  */
 
-export const metadata: Metadata = {
-  title: {
-    default: "Melting Moments Cakes — Brownie & Dessert Delivery Across the UAE",
-    template: "%s | Melting Moments Cakes",
-  },
+const DEFAULT_TITLE = {
+  en: "Melting Moments Cakes — Brownie & Dessert Delivery Across the UAE",
+  ar: "ملتنج مومنتس — توصيل براوني وحلويات في كل الإمارات",
+};
+
+/**
+ * The fallback for a page that names nothing of its own. Indexable pages build
+ * theirs with `pageMetadata`; what still inherits from here is the account,
+ * basket and sign-in pages, which are `noindex`.
+ */
+const SHARED_METADATA: Metadata = {
   description:
     "Bakery in Sharjah delivering fudgy brownies, gooey cookies, cookie melts, cakes and desserts to Dubai, Sharjah, Ajman and the rest of the UAE. Baked to order by Fatema Abbasi.",
   keywords: [
@@ -75,15 +83,27 @@ export const metadata: Metadata = {
     "Melting Moments Cakes", "Fatema Abbasi baker",
   ],
   metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "https://meltingmomentscakes.com"),
-  openGraph: {
-    siteName: "Melting Moments Cakes",
-    locale: "en_AE",
-    type: "website",
-  },
   twitter: {
     card: "summary_large_image",
   },
 };
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ locale: string }>;
+}): Promise<Metadata> {
+  const lang = asLang((await params).locale);
+  return {
+    ...SHARED_METADATA,
+    title: { default: DEFAULT_TITLE[lang], template: `%s | ${BRAND_NAME[lang]}` },
+    openGraph: {
+      siteName: BRAND_NAME[lang],
+      locale: lang === "ar" ? "ar_AE" : "en_AE",
+      type: "website",
+    },
+  };
+}
 
 export function generateStaticParams() {
   return SUPPORTED_LOCALES.map((locale) => ({ locale }));
@@ -102,10 +122,11 @@ export default async function LocaleLayout({
     notFound();
   }
 
-  const [categories, translations, languages] = await Promise.all([
+  const [categories, translations, languages, contact] = await Promise.all([
     getActiveCategories(),
     getTranslations(locale),
     getLanguages(),
+    getContact(),
   ]);
 
   const currentLang: Language | undefined = languages.find((l) => l.code === locale);
@@ -153,7 +174,7 @@ export default async function LocaleLayout({
             <main className="flex-1">
               {children}
             </main>
-            <Footer />
+            <Footer whatsapp={contact.whatsapp} />
           </TranslationProvider>
         </Providers>
         <SpeedInsights />

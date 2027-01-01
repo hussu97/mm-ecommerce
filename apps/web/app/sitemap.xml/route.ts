@@ -86,7 +86,7 @@ async function allPages<T>(
   return [...first.items, ...rest.flatMap((r) => r.items)];
 }
 
-// Every product with a page, sold out or not. A cake that sold out tonight is
+// Every product and category with a page, sold out or not. A cake that sold out tonight is
 // a live page marked out of stock, not a 404, so it stays in the sitemap, and
 // the sitemap does not change every evening and morning as kitchens sell out.
 const productsPath = (page: number) =>
@@ -96,7 +96,7 @@ const blogPath = (page: number) => `/blog/public?locale=en&per_page=50&page=${pa
 async function entries(): Promise<Entry[]> {
   // In parallel: nothing here depends on anything else.
   const [categories, firstProducts, firstPosts, loyalty] = await Promise.all([
-    getJson<Category[]>('/categories'),
+    getJson<Category[]>('/categories?include_unavailable=true'),
     getJson<ProductListResponse>(productsPath(1)),
     getJson<BlogPostListResponse>(blogPath(1)),
     // The one fetch allowed to fail: an hour without this page is nothing beside
@@ -151,10 +151,13 @@ function escapeXml(s: string): string {
 /** One `<url>` per locale, each naming every locale as an alternate. */
 function toXml(list: Entry[]): string {
   const urls = list.flatMap(({ path, lastModified, changeFrequency, priority }) => {
-    const alternates = LOCALES.map(
-      (l) =>
-        `<xhtml:link rel="alternate" hreflang="${l}" href="${escapeXml(`${BASE}/${l}${path}`)}" />`,
-    ).join('\n');
+    // `x-default` too, so the sitemap and the pages' own tags say the same.
+    const alternates = [...LOCALES.map((l) => [l, l]), ['x-default', 'en']]
+      .map(
+        ([hreflang, l]) =>
+          `<xhtml:link rel="alternate" hreflang="${hreflang}" href="${escapeXml(`${BASE}/${l}${path}`)}" />`,
+      )
+      .join('\n');
     return LOCALES.map((locale) =>
       [
         '<url>',

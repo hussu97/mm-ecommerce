@@ -11,21 +11,20 @@ import { resolveProductBadge, badgeI18nKey, BADGE_FALLBACK } from '@/lib/product
 import { withFallback } from '@/lib/i18n/fallback';
 import { localizedField } from '@/lib/i18n/entity';
 import { getTranslations, createT } from '@/lib/i18n/server';
-import { RSC_API_BASE } from '@/lib/api-server';
-import { CACHE_TAGS, CONTENT_TTL, FEED_TTL } from '@/lib/cache-policy';
+import { deliveryApi, RSC_API_BASE } from '@/lib/api-server';
+import { shippingDetails, type DeliveryBand } from '@/lib/delivery-coverage';
+import { CACHE_TAGS, CONTENT_TTL } from '@/lib/cache-policy';
 import { offerPrice } from '@/lib/pricing';
 import { isSoldOut } from '@/lib/product-availability';
 import {
   BRAND,
   PRODUCT_BRAND,
-  buildShippingDetails,
-  LOW_ORDER_FEE_SPEC,
   RETURN_POLICY,
-  SHIPPING_BY_REGION,
+  SITE_URL,
 } from '@/lib/schema';
+import { breadcrumbLd, pageMetadata } from '@/lib/seo';
 import { fetchJsonOrNull } from '@/lib/fetch-json';
 import { productMetaDescription } from '@/lib/meta-description';
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://meltingmomentscakes.com';
 
 /**
  * How long a rendered product page is held before it is built again.
@@ -102,32 +101,6 @@ const getProduct = cache(async (slug: string): Promise<Product | null> => {
   });
 });
 
-const FALLBACK_DELIVERY_FEE = 50;
-
-/**
- * Only feeds the shipping markup, so a slow or down rates endpoint must never
- * cost us the page: fall back to the same default the API itself falls back to.
- */
-async function getDefaultDeliveryFee(): Promise<number> {
-  try {
-    const res = await fetch(`${RSC_API_BASE}/delivery/rates`, {
-      next: { revalidate: FEED_TTL },
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!res.ok) return FALLBACK_DELIVERY_FEE;
-    // `default_delivery_fee` used to come from `/delivery/rates` and is gone:
-    // a pin outside every zone is now unserviceable rather than charged a
-    // national number. This is structured data on a page rendered before any
-    // address exists, so it needs *a* figure — the constant is that figure, and
-    // the per-region table in `SHIPPING_BY_REGION` is what actually describes
-    // the ladder.
-    await res.json();
-    return FALLBACK_DELIVERY_FEE;
-  } catch {
-    return FALLBACK_DELIVERY_FEE;
-  }
-}
-
 export async function generateMetadata({
   params,
 }: {
@@ -154,32 +127,17 @@ export async function generateMetadata({
     description: localizedDesc,
     locale,
   });
-  const ogImages = product.image_urls?.length
-    ? product.image_urls.slice(0, 1).map(url => ({ url, alt: localizedName }))
-    : [{ url: '/images/logos/color_logo.jpeg', alt: 'Melting Moments Cakes' }];
-  // Canonicalise on the product's real category, never on whatever slug the
-  // request happened to use — otherwise /en/product-page/x and /en/cat-cookiemelt/x
-  // each declare themselves canonical and split the ranking signal.
-  const path = `/${product.category?.slug ?? categorySlug}/${slug}`;
-
-  return {
+  return pageMetadata({
+    locale,
+    // Canonicalise on the product's real category, never on whatever slug the
+    // request happened to use — otherwise /en/product-page/x and
+    // /en/cat-cookiemelt/x each declare themselves canonical and split the
+    // ranking signal.
+    path: `/${product.category?.slug ?? categorySlug}/${slug}`,
     title: localizedName,
     description,
-    alternates: {
-      canonical: `${SITE_URL}/${locale}${path}`,
-      languages: {
-        en: `${SITE_URL}/en${path}`,
-        ar: `${SITE_URL}/ar${path}`,
-        'x-default': `${SITE_URL}/en${path}`,
-      },
-    },
-    openGraph: {
-      title: `${localizedName} | Melting Moments Cakes`,
-      description,
-      images: ogImages,
-      locale: locale === 'ar' ? 'ar_AE' : 'en_AE',
-    },
-  };
+    image: product.image_urls?.[0] ? { url: product.image_urls[0], alt: localizedName } : null,
+  });
 }
 
 /**
@@ -200,10 +158,11 @@ export async function generateMetadata({
  */
 export function buildProductOffer(
   product: Product,
-  opts: { offerUrl: string; defaultDeliveryFee: number },
+  opts: { offerUrl: string; delivery: DeliveryBand[] },
 ): Record<string, unknown> | undefined {
   const price = offerPrice(product);
   if (price === null) return undefined;
+  const shipping = shippingDetails(opts.delivery);
 
   // A sold-out product is a live page now, not a 404 — and the markup has to
   // say it is sold out, or a search result advertises "In stock" for a cake
@@ -226,17 +185,9 @@ export function buildProductOffer(
     // updated_at would — which would re-date the markup for a typo fix.
     validFrom: product.created_at.slice(0, 10),
     priceValidUntil: '2100-01-01',
-    // Every band, plus the fallback rate for an address outside all of them.
-    // One `shippingRate` cannot describe a shop that is free in Sharjah and 80
-    // in Abu Dhabi; listing the regions lets a shopping surface tell somebody
-    // in Ajman something true rather than something averaged.
-    shippingDetails: [
-      ...SHIPPING_BY_REGION,
-      buildShippingDetails(opts.defaultDeliveryFee),
-    ],
-    // Declared separately because it is not a delivery charge: it does not
-    // vary with distance and free delivery does not waive it.
-    priceSpecification: LOW_ORDER_FEE_SPEC,
+    // One per emirate, off the live map. Left out altogether when the map
+    // cannot be read: no rate is a gap, a guessed one is a wrong price.
+    ...(shipping.length ? { shippingDetails: shipping } : {}),
     hasMerchantReturnPolicy: RETURN_POLICY,
   };
 }
@@ -248,10 +199,10 @@ export default async function ProductDetailPage({
 }) {
   const { locale, category: categorySlug, product: productSlug } = await params;
 
-  const [product, translations, defaultDeliveryFee] = await Promise.all([
+  const [product, translations, delivery] = await Promise.all([
     getProduct(productSlug),
     getTranslations(locale),
-    getDefaultDeliveryFee(),
+    deliveryApi.coverage(),
   ]);
 
   // ── Do not add a `loading.tsx` to this segment ─────────────────────────────
@@ -293,13 +244,13 @@ export default async function ProductDetailPage({
   const galleryImages = product.image_urls ?? [];
 
   const offerUrl = `${SITE_URL}/${locale}/${categorySlug}/${productSlug}`;
-  const offers = buildProductOffer(product, { offerUrl, defaultDeliveryFee });
+  const offers = buildProductOffer(product, { offerUrl, delivery });
 
   const productSchema: Record<string, unknown> = {
     '@type': 'Product',
     '@id': `${SITE_URL}/products/${productSlug}`,
     name: productName,
-    description: product.description ?? undefined,
+    description: productDescription || undefined,
     image: galleryImages,
     url: offerUrl,
     brand: PRODUCT_BRAND,
@@ -313,9 +264,12 @@ export default async function ProductDetailPage({
     productSchema.mpn = productSlug;
   }
   if (product.calories) {
-    productSchema.nutrition = {
-      '@type': 'NutritionInformation',
-      calories: `${product.calories} cal`,
+    // `nutrition` is a property of recipes and menu items, not of products.
+    productSchema.additionalProperty = {
+      '@type': 'PropertyValue',
+      name: 'Calories',
+      value: product.calories,
+      unitText: 'kcal',
     };
   }
 
@@ -323,17 +277,20 @@ export default async function ProductDetailPage({
     '@context': 'https://schema.org',
     '@graph': [
       productSchema,
-      {
-        '@type': 'BreadcrumbList',
-        itemListElement: [
-          { '@type': 'ListItem', position: 1, name: t('breadcrumb.home'), item: `${SITE_URL}/${locale}` },
-          { '@type': 'ListItem', position: 2, name: localizedCategoryName, item: `${SITE_URL}/${locale}/${categorySlug}` },
-          { '@type': 'ListItem', position: 3, name: productName },
+      breadcrumbLd(
+        [
+          { name: t('breadcrumb.home'), path: '' },
+          { name: localizedCategoryName, path: `/${categorySlug}` },
+          { name: productName },
         ],
-      },
+        locale,
+      ),
       {
         '@type': 'WebPage',
         '@id': `${offerUrl}#webpage`,
+        url: offerUrl,
+        name: productName,
+        inLanguage: locale,
         speakable: {
           '@type': 'SpeakableSpecification',
           cssSelector: ['h1', '#product-description'],
@@ -368,7 +325,7 @@ export default async function ProductDetailPage({
         <div className="mt-8 grid grid-cols-1 lg:grid-cols-2 gap-12">
           {/* Images — the badge floats over the gallery, as it does on the tile */}
           <div className="relative">
-            <ProductImageGallery images={galleryImages} name={product.name} />
+            <ProductImageGallery images={galleryImages} name={productName} />
             {badgeVariant && badgeText && (
               <ProductBadge variant={badgeVariant}>{badgeText}</ProductBadge>
             )}

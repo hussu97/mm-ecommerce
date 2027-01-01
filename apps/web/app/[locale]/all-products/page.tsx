@@ -8,7 +8,8 @@ import { localizedField } from '@/lib/i18n/entity';
 import { RSC_API_BASE } from '@/lib/api-server';
 import { CACHE_TAGS, CONTENT_TTL } from '@/lib/cache-policy';
 import { getActiveCategories } from '@/lib/catalogue';
-import { OG_IMAGE } from '@/lib/schema';
+import { SITE_URL } from '@/lib/schema';
+import { breadcrumbLd, pageMetadata } from '@/lib/seo';
 import { SortSelect } from '@/components/category/SortSelect';
 import {
   DEFAULT_PRODUCT_SORT,
@@ -19,7 +20,6 @@ import {
 import { fetchJson } from '@/lib/fetch-json';
 import { zoneParam, browsingZone } from '@/lib/location/branch-server';
 
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://meltingmomentscakes.com';
 /**
  * How many products a listing page asks for.
  *
@@ -41,38 +41,35 @@ const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://meltingmomentscake
  */
 const PER_PAGE = 50;
 
+const pageNumber = (value?: string) => Math.max(1, parseInt(value ?? '1', 10) || 1);
+
 export async function generateMetadata({
   params,
+  searchParams,
 }: {
   params: Promise<{ locale: string }>;
+  searchParams: Promise<{ category?: string; page?: string }>;
 }): Promise<Metadata> {
   const { locale } = await params;
-  const translations = await getTranslations(locale);
-  const t = createT(translations);
+  const { category, page } = await searchParams;
   // One sentence per locale: this used to be English on /ar as well, and it
   // was 124 characters — under what Bing counts as a full description.
   const description =
     locale === 'ar'
       ? 'قائمة ملتنج مومنتس الكاملة — براوني طري وكوكيز وكوكي ملت وكيك وحلويات، تُخبز عند الطلب في مطبخنا بالشارقة وتُوصَّل إلى دبي والشارقة وعجمان وكل الإمارات.'
       : 'The full Melting Moments menu — fudgy brownies, gooey cookies, cookie melts, cakes and desserts, baked to order in Sharjah and delivered across the UAE.';
-  return {
-    title: t('nav.all'),
+  return pageMetadata({
+    locale,
+    path: '/all-products',
+    // It was the nav label: a page titled "All".
+    title:
+      locale === 'ar'
+        ? 'القائمة — براوني وكوكيز وكيك وحلويات'
+        : 'Menu — Brownies, Cookies, Cakes & Desserts',
     description,
-    alternates: {
-      canonical: `${SITE_URL}/${locale}/all-products`,
-      languages: {
-        en: `${SITE_URL}/en/all-products`,
-        ar: `${SITE_URL}/ar/all-products`,
-        'x-default': `${SITE_URL}/en/all-products`,
-      },
-    },
-    openGraph: {
-      title: `${locale === 'ar' ? 'جميع المنتجات' : 'All Products'} | Melting Moments Cakes`,
-      description,
-      images: [OG_IMAGE],
-      locale: locale === 'ar' ? 'ar_AE' : 'en_AE',
-    },
-  };
+    // A filtered list is the category page again, so only the plain one pages.
+    page: category ? 1 : pageNumber(page),
+  });
 }
 
 function CategoryFilterBar({
@@ -80,9 +77,11 @@ function CategoryFilterBar({
   locale,
   activeCategory,
   sort,
+  allLabel,
 }: {
   categories: Category[];
   locale: string;
+  allLabel: string;
   activeCategory?: string;
   sort?: string;
 }) {
@@ -107,7 +106,7 @@ function CategoryFilterBar({
               : 'text-gray-500 border-gray-200 hover:text-primary hover:border-primary/40',
           ].join(' ')}
         >
-          All
+          {allLabel}
         </Link>
         {categories.map((cat) => {
           const name = localizedField(cat, 'name', cat.name, locale);
@@ -193,7 +192,7 @@ export default async function AllProductsPage({
 }) {
   const { locale } = await params;
   const { category, page: pageStr, sort: sortStr } = await searchParams;
-  const page = Math.max(1, parseInt(pageStr ?? '1', 10) || 1);
+  const page = pageNumber(pageStr);
   const sort = parseProductSort(sortStr);
 
   // See the category page: the grid answers for the delivery zone this pin
@@ -212,6 +211,7 @@ export default async function AllProductsPage({
   ]);
 
   const t = createT(translations);
+  const heading = locale === 'ar' ? 'جميع المنتجات' : 'All Products';
 
   const products: Product[] = productData?.items ?? [];
   const pages = productData?.pages ?? 1;
@@ -230,18 +230,15 @@ export default async function AllProductsPage({
   const jsonLd = {
     '@context': 'https://schema.org',
     '@graph': [
-      {
-        '@type': 'BreadcrumbList',
-        itemListElement: [
-          { '@type': 'ListItem', position: 1, name: t('breadcrumb.home'), item: `${SITE_URL}/${locale}` },
-          { '@type': 'ListItem', position: 2, name: t('nav.all'), item: `${SITE_URL}/${locale}/all-products` },
-        ],
-      },
+      breadcrumbLd(
+        [{ name: t('breadcrumb.home'), path: '' }, { name: heading, path: '/all-products' }],
+        locale,
+      ),
       ...(products.length > 0
         ? [
             {
               '@type': 'CollectionPage',
-              name: t('nav.all'),
+              name: heading,
               url: `${SITE_URL}/${locale}/all-products`,
               mainEntity: {
                 '@type': 'ItemList',
@@ -249,7 +246,7 @@ export default async function AllProductsPage({
                 itemListElement: products.map((p, i) => ({
                   '@type': 'ListItem',
                   position: i + 1,
-                  name: p.name,
+                  name: localizedField(p, 'name', p.name, locale),
                   url: p.category
                     ? `${SITE_URL}/${locale}/${p.category.slug}/${p.slug}`
                     : `${SITE_URL}/${locale}/${p.slug}`,
@@ -275,7 +272,7 @@ export default async function AllProductsPage({
         <header className="mb-3 sm:mb-8">
           <div className="flex items-center justify-between gap-3 sm:items-end sm:gap-4">
             <h1 className="min-w-0 font-display text-xl sm:text-4xl text-primary uppercase tracking-widest">
-              {locale === 'ar' ? 'جميع المنتجات' : 'All Products'}
+              {heading}
             </h1>
             {/* Beside the heading — see the matching note on the category page
                 for why this needed a change in `SortSelect` rather than here. */}
@@ -294,7 +291,7 @@ export default async function AllProductsPage({
         </header>
 
         <div className="mb-4 sm:mb-8">
-          <CategoryFilterBar categories={categories} locale={locale} activeCategory={category} sort={sort} />
+          <CategoryFilterBar categories={categories} locale={locale} activeCategory={category} sort={sort} allLabel={t('nav.all')} />
         </div>
 
         <ProductGrid products={products} list="all_products" />

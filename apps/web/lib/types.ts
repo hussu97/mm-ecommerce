@@ -242,6 +242,9 @@ export interface PickupBranch {
    *  API. Null until a schedule is entered. */
   opening_from: string | null;
   opening_to: string | null;
+  /** The whole week; a weekday missing from it is closed. Optional until the
+   *  API that sends it is deployed: the two ship separately. */
+  weekly_hours?: Schemas['PickupBranchResponse']['weekly_hours'];
 }
 
 /** Where an order is in the journey. See `fulfilment_service.Fulfilment`. */

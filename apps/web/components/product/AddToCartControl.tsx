@@ -8,6 +8,7 @@ import { analytics, failureReason } from '@/lib/analytics';
 import { useTranslation } from '@/lib/i18n/TranslationProvider';
 import { localizedField } from '@/lib/i18n/entity';
 import { computeFromPrice } from '@/lib/pricing';
+import { isSoldOut } from '@/lib/product-availability';
 import dynamic from 'next/dynamic';
 import type { Product } from '@/lib/types';
 
@@ -55,7 +56,7 @@ export function AddToCartControl({
   const [showModal, setShowModal] = useState(false);
 
   const hasModifiers = Boolean(product.product_modifiers && product.product_modifiers.length > 0);
-  const isOutOfStock = product.is_stock_product && product.stock_quantity <= 0;
+  const isOutOfStock = isSoldOut(product);
   const productName = localizedField(product, 'name', product.name, locale);
 
   const lines = useMemo(

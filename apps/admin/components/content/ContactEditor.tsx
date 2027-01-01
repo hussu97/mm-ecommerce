@@ -53,7 +53,7 @@ export function ContactEditor({ content, onChange }: Props) {
 
       <Section title="Contact Info" />
       <p className="text-[11px] font-body text-gray-400 mb-3">
-        Phone, email, and WhatsApp are shared across all languages. Translate location/hours labels per locale.
+        Phone, email and WhatsApp are shared across all languages, and the English values are used everywhere on the site: footer, FAQ, search results and the files AI assistants read. The address and opening hours shown come from the branch; the ones here appear only if it cannot be read.
       </p>
       <div className="grid sm:grid-cols-2 gap-4">
         <Input label="Phone" value={c.info?.phone ?? ''} onChange={e => set(['info', 'phone'], e.target.value)} />

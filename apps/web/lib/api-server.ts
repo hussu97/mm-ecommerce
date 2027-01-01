@@ -11,10 +11,11 @@
 import 'server-only';
 
 import { API_BASE } from './api-base';
-import { CACHE_TAGS, CONTENT_TTL, UNPURGED_TTL } from './cache-policy';
+import { CACHE_TAGS, CONTENT_TTL, FEED_TTL, UNPURGED_TTL } from './cache-policy';
+import type { DeliveryBand } from './delivery-coverage';
 import { fetchJson } from './fetch-json';
 import type { LoyaltyProgram } from './loyalty';
-import type { PickupBranch } from './types';
+import type { BlogPost, BlogPostListResponse, Category, PickupBranch, Product, ProductListResponse } from './types';
 
 export { fetchJson, fetchJsonOrNull } from './fetch-json';
 
@@ -99,6 +100,71 @@ export const branchesApi = {
     })
       .then(res => (res.ok ? res.json() : []))
       .catch(() => []),
+};
+
+export const deliveryApi = {
+  /**
+   * Fees and free-delivery baskets by emirate, off the live map.
+   *
+   * Tagged `catalogue`, the tag the API purges when the map is edited. Resolves
+   * to `[]` on any failure, and every reader takes that as "say nothing about
+   * price": a page with no delivery table is a page, and a guessed fee is a
+   * promise the checkout breaks.
+   */
+  coverage: (): Promise<DeliveryBand[]> =>
+    fetchJson<DeliveryBand[]>(`${RSC_API_BASE}/delivery/coverage`, {
+      next: { revalidate: CONTENT_TTL, tags: [CACHE_TAGS.catalogue] },
+      signal: AbortSignal.timeout(8000),
+    })
+      .then((bands) => bands ?? [])
+      .catch(() => []),
+
+  /** The small-order fee, or `null` while there is none or nobody can say. */
+  smallOrderFee: (): Promise<{ fee: number; threshold: number } | null> =>
+    fetchJson<{ low_order_fee: number; low_order_threshold: number | null }>(
+      `${RSC_API_BASE}/delivery/rates`,
+      { next: { revalidate: FEED_TTL }, signal: AbortSignal.timeout(8000) },
+    )
+      .then((r) =>
+        r && r.low_order_fee > 0 && r.low_order_threshold
+          ? { fee: r.low_order_fee, threshold: r.low_order_threshold }
+          : null,
+      )
+      .catch(() => null),
+};
+
+/**
+ * The whole catalogue and blog, for the `llms*.txt` files.
+ *
+ * These throw. A swallowed failure published an empty menu and cached it for an
+ * hour as if the shop sold nothing; thrown, ISR keeps the last good copy.
+ */
+export const feedApi = {
+  categories: async (): Promise<Category[]> =>
+    (await fetchJson<Category[]>(`${RSC_API_BASE}/categories?include_unavailable=true`, {
+      next: { revalidate: FEED_TTL, tags: [CACHE_TAGS.catalogue] },
+      signal: AbortSignal.timeout(15000),
+    })) ?? [],
+
+  /** Every product with a page; `is_available` says which are sold out. */
+  products: async (): Promise<Product[]> =>
+    (
+      await fetchJson<ProductListResponse>(
+        `${RSC_API_BASE}/products?per_page=500&is_active=true&include_unavailable=true`,
+        {
+          next: { revalidate: FEED_TTL, tags: [CACHE_TAGS.catalogue] },
+          signal: AbortSignal.timeout(15000),
+        },
+      )
+    )?.items ?? [],
+
+  posts: async (): Promise<BlogPost[]> =>
+    (
+      await fetchJson<BlogPostListResponse>(`${RSC_API_BASE}/blog/public?locale=en&per_page=50`, {
+        next: { revalidate: FEED_TTL, tags: [CACHE_TAGS.blog] },
+        signal: AbortSignal.timeout(15000),
+      })
+    )?.items ?? [],
 };
 
 export const loyaltyApi = {

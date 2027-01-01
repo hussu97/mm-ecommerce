@@ -113,7 +113,7 @@ export default async function SearchPage({
           </p>
           <p className="font-body text-gray-400 text-xs">
             Try a different search term or browse our{' '}
-            <Link href="/" className="text-primary underline">
+            <Link href={`/${locale}`} className="text-primary underline">
               {t('search.categories_link')}
             </Link>
             .

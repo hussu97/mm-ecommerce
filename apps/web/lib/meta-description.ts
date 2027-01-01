@@ -75,6 +75,9 @@ export function composeMetaDescription(
       return;
     }
     for (const option of choices[i]) {
+      // Copy written with the same sentence in it already: said twice, it is
+      // what the Arabic dessert page's snippet ended with.
+      if (acc.includes(option)) continue;
       const next = acc ? `${acc} ${option}` : option;
       if (next.length <= max) walk(i + 1, next, skipped);
     }

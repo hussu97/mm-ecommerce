@@ -13,12 +13,12 @@ export default function manifest(): MetadataRoute.Manifest {
     icons: [
       {
         src: '/images/logos/favicon_logo.jpeg',
-        sizes: '192x192',
+        sizes: '208x208',
         type: 'image/jpeg',
       },
       {
         src: '/images/logos/color_logo.jpeg',
-        sizes: '512x512',
+        sizes: '225x225',
         type: 'image/jpeg',
       },
     ],

@@ -79,7 +79,7 @@ describe('product page generateMetadata', () => {
       }),
     });
 
-    expect(metadata.title).toBe('Mix Cookies Box of 9');
+    expect(metadata.title).toEqual({ absolute: 'Mix Cookies Box of 9 | Melting Moments Cakes' });
     expect(metadata.alternates?.canonical).toContain('/en/cat-cookiemelt/mix-cookies-box-of-9');
   });
 

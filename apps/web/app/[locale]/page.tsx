@@ -17,7 +17,10 @@ import { MeetTheBaker, type BakerContent } from '@/components/home/MeetTheBaker'
 import { CaterSection, type CaterContent } from '@/components/home/CaterSection';
 import { PromoBanner } from '@/components/layout/PromoBanner';
 import { orderedSections, type HomeLayout, type SectionKey } from '@/lib/home-sections';
-import { BAKERY_BASE, BUSINESS_ID, OG_IMAGE } from '@/lib/schema';
+import { getBusinessDetails } from '@/lib/business';
+import { bakeryNode, BUSINESS_ID, SITE_URL, type BusinessDetails } from '@/lib/schema';
+import { asLang, pageMetadata } from '@/lib/seo';
+import { localizedField } from '@/lib/i18n/entity';
 import { fetchJson, fetchJsonOrNull } from '@/lib/fetch-json';
 import { productPathOf } from '@/lib/category-links';
 import {
@@ -33,7 +36,6 @@ import { offerEndDate } from '@/lib/offer-ends';
 import { composeMetaDescription, splitSentences } from '@/lib/meta-description';
 import { offerPrice } from '@/lib/pricing';
 
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://meltingmomentscakes.com';
 
 interface HomeContent {
   hero?: HeroContent;
@@ -90,7 +92,8 @@ export function buildJsonLd(
   featuredProducts: Product[],
   promo: AdvertisedPromo | null,
   locale: 'en' | 'ar',
-  loyalty: LoyaltyProgram | null = null,
+  loyalty: LoyaltyProgram | null,
+  business: BusinessDetails,
 ) {
   const offers = [
     buildOffer(promo, locale),
@@ -100,7 +103,11 @@ export function buildJsonLd(
   // Group featured products by category for the Menu schema
   const categoryMap = new Map<string, { name: string; slug: string; products: Product[] }>();
   for (const cat of categories.filter(c => c.is_active)) {
-    categoryMap.set(cat.id, { name: cat.name, slug: cat.slug, products: [] });
+    categoryMap.set(cat.id, {
+      name: localizedField(cat, 'name', cat.name, locale),
+      slug: cat.slug,
+      products: [],
+    });
   }
   for (const p of featuredProducts) {
     if (p.category_id && categoryMap.has(p.category_id)) {
@@ -122,16 +129,17 @@ export function buildJsonLd(
           '@type': 'SearchAction',
           target: {
             '@type': 'EntryPoint',
-            urlTemplate: `${SITE_URL}/en/search?q={search_term_string}`,
+            urlTemplate: `${SITE_URL}/${locale}/search?q={search_term_string}`,
           },
           'query-input': 'required name=search_term_string',
         },
       },
       {
-        ...BAKERY_BASE,
+        ...bakeryNode(business, locale),
         description:
-          'Bakery in Sharjah delivering brownies, cookies, cookie melts, cakes and desserts across all seven emirates. Everything is baked to order.',
-        hasMenu: `${SITE_URL}/en/all-products`,
+          locale === 'ar'
+            ? 'مخبز في الشارقة يوصّل البراوني والكوكيز والكوكي ملت والكيك والحلويات إلى الإمارات السبع. كل شيء يُخبز عند الطلب.'
+            : 'Bakery in Sharjah delivering brownies, cookies, cookie melts, cakes and desserts across all seven emirates. Everything is baked to order.',
         // The offers hang off the bakery that makes them, so a reader that
         // resolves this entity gets the campaign with it rather than having to
         // notice a loose node in the graph.
@@ -140,7 +148,7 @@ export function buildJsonLd(
           '@type': 'OrderAction',
           target: {
             '@type': 'EntryPoint',
-            urlTemplate: `${SITE_URL}/en/all-products`,
+            urlTemplate: `${SITE_URL}/${locale}/all-products`,
             actionPlatform: [
               'https://schema.org/DesktopWebPlatform',
               'https://schema.org/MobileWebPlatform',
@@ -165,8 +173,9 @@ export function buildJsonLd(
               const price = offerPrice(p);
               return {
                 '@type': 'MenuItem',
-                name: p.name,
-                description: p.description ?? undefined,
+                name: localizedField(p, 'name', p.name, locale),
+                description:
+                  localizedField(p, 'description', p.description ?? '', locale) || undefined,
                 // Omitted rather than stated as free when there is genuinely
                 // nothing to price — see `offerPrice`.
                 ...(price !== null
@@ -178,7 +187,7 @@ export function buildJsonLd(
                       },
                     }
                   : {}),
-                url: `${SITE_URL}/en/${c.slug}/${p.slug}`,
+                url: `${SITE_URL}/${locale}/${c.slug}/${p.slug}`,
               };
             }),
           })),
@@ -190,6 +199,12 @@ export function buildJsonLd(
     ],
   };
 }
+
+/** Also the page's `<h1>`: see the note where it is rendered. */
+const DEFAULT_TITLE = {
+  en: 'Melting Moments Cakes — Brownie & Dessert Delivery Across the UAE',
+  ar: 'ملتنج مومنتس — توصيل براوني وحلويات في كل الإمارات',
+};
 
 async function getHomeContent(locale: string): Promise<HomeContent> {
   try {
@@ -269,8 +284,7 @@ export async function generateMetadata({
     getFeaturedPromo(),
     loyaltyApi.program(),
   ]);
-  const title =
-    c.seo?.title ?? 'Melting Moments Cakes — Brownie & Dessert Delivery Across the UAE';
+  const title = c.seo?.title ?? DEFAULT_TITLE[asLang(locale)];
   const base =
     c.seo?.description ??
     'Bakery in Sharjah delivering fudgy brownies, gooey cookies, cookie melts, cakes and desserts to Dubai, Sharjah, Ajman and the rest of the UAE. Baked to order.';
@@ -319,23 +333,7 @@ export async function generateMetadata({
   const loyaltySlot = loyalty ? loyaltyHeadline(loyalty, lang) : null;
   const description = composeMetaDescription(lead, [offerSlot, loyaltySlot, ...rest]);
 
-  return {
-    title,
-    description,
-    alternates: {
-      canonical: `${SITE_URL}/${locale}`,
-      languages: {
-        en: `${SITE_URL}/en`,
-        ar: `${SITE_URL}/ar`,
-        'x-default': `${SITE_URL}/en`,
-      },
-    },
-    openGraph: {
-      title: c.seo?.title ?? 'Melting Moments Cakes',
-      description,
-      images: [OG_IMAGE],
-    },
-  };
+  return pageMetadata({ locale, path: '', title, description, bare: true });
 }
 
 export default async function HomePage({
@@ -357,17 +355,18 @@ export default async function HomePage({
   // batch below — otherwise the slowest of four fetches came before they could
   // even start, one extra round trip on every homepage render.
   const content = getHomeContent(locale);
-  const [c, featuredProducts, categories, promo, loyalty, liveHeroProductPaths] = await Promise.all([
+  const [c, featuredProducts, categories, promo, loyalty, business, liveHeroProductPaths] = await Promise.all([
     content,
     getFeaturedProducts(zoneId),
     getCategories(),
     getFeaturedPromo(),
     loyaltyApi.program(),
+    getBusinessDetails(),
     content.then(home => getLiveHeroProductPaths(home.hero ?? {})),
   ]);
 
   const jsonLd = buildJsonLd(
-    categories, featuredProducts, promo, locale === 'ar' ? 'ar' : 'en', loyalty,
+    categories, featuredProducts, promo, asLang(locale), loyalty, business,
   );
   const activeCategories = categories.filter(cat => cat.is_active);
 
@@ -398,6 +397,11 @@ export default async function HomePage({
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
       />
+      {/* The page's heading, for a crawler and a screen reader. The `<h1>` used
+          to be whichever hero slide was showing ("Cookie melts, still gooey"),
+          so the home page's own heading never said what the shop is or where it
+          delivers, and it changed every six seconds. */}
+      <h1 className="sr-only">{c.seo?.title ?? DEFAULT_TITLE[asLang(locale)]}</h1>
       {/* Above the hero, because what is on offer is the one thing on this page
           a shopper needs to know before they start looking. */}
       <PromoBanner promo={promo} loyalty={loyalty} />

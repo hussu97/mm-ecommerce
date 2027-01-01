@@ -1,10 +1,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { cmsApi, loyaltyApi } from '@/lib/api-server';
+import { cmsApi, deliveryApi, loyaltyApi } from '@/lib/api-server';
+import { getContact } from '@/lib/business';
+import { deliveryFaq } from '@/lib/delivery-coverage';
+import { createT, getTranslations } from '@/lib/i18n/server';
 import { ContactLink } from '@/components/analytics/ContactLink';
 import { FaqAccordion } from './FaqAccordion';
 import { Breadcrumb } from '@/components/ui';
-import { OG_IMAGE } from '@/lib/schema';
+import { asLang, breadcrumbLd, pageMetadata } from '@/lib/seo';
 import { Icon } from '@/components/ui/Icon';
 import { stripInlineLinks } from '@/lib/inline-links';
 import { loyaltyFaq } from '@/lib/loyalty';
@@ -21,7 +24,6 @@ interface FaqContent {
   seo?: { title?: string; description?: string };
 }
 
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://meltingmomentscakes.com';
 
 export async function generateMetadata({
   params,
@@ -29,29 +31,18 @@ export async function generateMetadata({
   params: Promise<{ locale: string }>;
 }): Promise<Metadata> {
   const { locale } = await params;
-  try {
-    const page = await cmsApi.getPage('faq', locale);
-    const c = page.content as FaqContent;
-    return {
-      title: c.seo?.title ?? 'FAQ',
-      description: c.seo?.description ?? '',
-      alternates: {
-        canonical: `${SITE_URL}/${locale}/faq`,
-        languages: {
-          en: `${SITE_URL}/en/faq`,
-          ar: `${SITE_URL}/ar/faq`,
-          'x-default': `${SITE_URL}/en/faq`,
-        },
-      },
-      openGraph: {
-        title: `${c.seo?.title ?? 'FAQ'} | Melting Moments Cakes`,
-        description: c.seo?.description ?? '',
-        images: [OG_IMAGE],
-      },
-    };
-  } catch {
-    return { title: 'FAQ' };
-  }
+  // A CMS that cannot answer costs the page its description, never its
+  // canonical and language tags.
+  const seo = await cmsApi
+    .getPage('faq', locale)
+    .then((page) => (page.content as FaqContent).seo)
+    .catch(() => undefined);
+  return pageMetadata({
+    locale,
+    path: '/faq',
+    title: seo?.title ?? 'FAQ',
+    description: seo?.description,
+  });
 }
 
 export default async function FaqPage({
@@ -68,13 +59,21 @@ export default async function FaqPage({
     // fallback to empty
   }
 
-  // Answered from the live terms rather than in the CMS, where a changed reward
-  // would leave the old figure behind.
-  const loyalty = await loyaltyApi.program();
+  // Answered from the live fees and terms rather than in the CMS, where a
+  // redrawn map or a changed reward would leave the old figure behind.
+  const [loyalty, coverage, contact, translations] = await Promise.all([
+    loyaltyApi.program(),
+    deliveryApi.coverage(),
+    getContact(),
+    getTranslations(locale),
+  ]);
+  const t = createT(translations);
+  const lang = asLang(locale);
   const items = [
     ...(c.items ?? []),
-    ...(loyalty ? [loyaltyFaq(loyalty, locale === 'ar' ? 'ar' : 'en')] : []),
-  ];
+    deliveryFaq(coverage, lang),
+    loyalty && loyaltyFaq(loyalty, lang),
+  ].filter((item): item is FaqItem => Boolean(item));
 
   const jsonLd = {
     '@context': 'https://schema.org',
@@ -91,13 +90,10 @@ export default async function FaqPage({
           acceptedAnswer: { '@type': 'Answer', text: stripInlineLinks(answer) },
         })),
       },
-      {
-        '@type': 'BreadcrumbList',
-        itemListElement: [
-          { '@type': 'ListItem', position: 1, name: 'Home', item: `${SITE_URL}/${locale}` },
-          { '@type': 'ListItem', position: 2, name: 'FAQ', item: `${SITE_URL}/${locale}/faq` },
-        ],
-      },
+      breadcrumbLd(
+        [{ name: t('breadcrumb.home'), path: '' }, { name: t('nav.faq'), path: '/faq' }],
+        locale,
+      ),
     ],
   };
 
@@ -113,7 +109,7 @@ export default async function FaqPage({
       {/* Header */}
       <div className="bg-[#f9f5f0] border-b border-secondary/30">
         <div className="max-w-3xl mx-auto px-4 py-14 text-center">
-          <p className="text-xs font-body uppercase tracking-widest text-secondary mb-3">Help Centre</p>
+          <p className="text-xs font-body uppercase tracking-widest text-secondary mb-3">{t('faq.help_centre')}</p>
           <h1 className="font-display text-4xl sm:text-5xl text-primary mb-4">
             {c.header?.title ?? ''}
           </h1>
@@ -125,19 +121,19 @@ export default async function FaqPage({
 
       {/* FAQ List */}
       <div className="max-w-3xl mx-auto px-4 py-14">
-        <Breadcrumb items={[{ label: 'Home', href: `/${locale}` }, { label: 'FAQ' }]} />
+        <Breadcrumb items={[{ label: t('breadcrumb.home'), href: `/${locale}` }, { label: t('nav.faq') }]} />
         {faqs.length > 0 && <FaqAccordion faqs={faqs} locale={locale} />}
 
         {/* CTA */}
         <div className="mt-12 text-center border border-secondary/40 py-10 px-6 bg-[#f9f5f0]">
-          <p className="text-xs font-body uppercase tracking-widest text-secondary mb-3">Still have questions?</p>
+          <p className="text-xs font-body uppercase tracking-widest text-secondary mb-3">{t('faq.still_have_questions')}</p>
           <h2 className="font-display text-2xl text-primary mb-3">{c.cta?.title ?? ''}</h2>
           <p className="font-body text-sm text-gray-500 mb-6 max-w-sm mx-auto">
             {c.cta?.subtitle ?? ''}
           </p>
           <div className="flex flex-col sm:flex-row gap-3 justify-center">
             <ContactLink
-              href="https://wa.me/971503687757"
+              href={contact.whatsapp}
               channel="whatsapp"
               surface="faq"
               target="_blank"
@@ -148,7 +144,7 @@ export default async function FaqPage({
               {c.cta?.whatsapp_text ?? 'WhatsApp Us'}
             </ContactLink>
             <Link
-              href="/contact"
+              href={`/${locale}/contact`}
               className="inline-flex items-center justify-center gap-2 px-6 py-3 border border-primary text-primary text-xs font-body uppercase tracking-widest hover:bg-primary hover:text-white transition-all duration-200"
             >
               <Icon name="mail" className="text-[16px]" />

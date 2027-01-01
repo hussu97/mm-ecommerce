@@ -1,10 +1,9 @@
-import { cache, Suspense } from 'react';
+import { cache } from 'react';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import Link from 'next/link';
 import type { Category, Product, ProductListResponse } from '@/lib/types';
 import { ProductGrid } from '@/components/category/ProductGrid';
-import { ProductCardSkeleton } from '@/components/ui';
 import { CategoryTracker } from '@/components/analytics/CategoryTracker';
 import { Breadcrumb } from '@/components/ui';
 import { localizedField } from '@/lib/i18n/entity';
@@ -21,8 +20,9 @@ import {
 } from '@/lib/product-sort';
 import { fetchJson, fetchJsonOrNull } from '@/lib/fetch-json';
 import { categoryMetaDescription } from '@/lib/meta-description';
+import { SITE_URL } from '@/lib/schema';
+import { asLang, breadcrumbLd, pageMetadata } from '@/lib/seo';
 import { zoneParam, browsingZone } from '@/lib/location/branch-server';
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://meltingmomentscakes.com';
 /**
  * How many products a listing page asks for.
  *
@@ -63,6 +63,8 @@ const getCategoryMeta = cache(async (slug: string): Promise<Category | null> => 
   return category?.is_active ? category : null;
 });
 
+const pageNumber = (value?: string) => Math.max(1, parseInt(value ?? '1', 10) || 1);
+
 async function getCategoryData(
   slug: string,
   page: number = 1,
@@ -73,21 +75,27 @@ async function getCategoryData(
   // under ISR a 404 rendered during a blip is *kept* — a live category gone for
   // the whole TTL. `fetchJsonOrNull` returns null only for a real 404 and
   // throws otherwise, so a broken API produces an error, not a missing page.
-  const [category, data] = await Promise.all([
-    fetchJsonOrNull<Category>(`${RSC_API_BASE}/categories/${slug}`, {
-      next: { revalidate: CONTENT_TTL, tags: [CACHE_TAGS.catalogue] },
-      signal: AbortSignal.timeout(8000),
-    }),
+  const listing = (extra = '') =>
     fetchJson<ProductListResponse>(
-      `${RSC_API_BASE}/products?category=${slug}&per_page=${PER_PAGE}&page=${page}&sort=${sort}${zoneParam(zoneId)}`,
+      `${RSC_API_BASE}/products?category=${slug}&per_page=${PER_PAGE}&page=${page}&sort=${sort}${zoneParam(zoneId)}${extra}`,
       {
         next: { revalidate: CONTENT_TTL, tags: [CACHE_TAGS.catalogue] },
         signal: AbortSignal.timeout(8000),
       },
-    ),
+    );
+  const [category, onSale] = await Promise.all([
+    fetchJsonOrNull<Category>(`${RSC_API_BASE}/categories/${slug}`, {
+      next: { revalidate: CONTENT_TTL, tags: [CACHE_TAGS.catalogue] },
+      signal: AbortSignal.timeout(8000),
+    }),
+    listing(),
   ]);
 
   if (!category || !category.is_active) return null;
+
+  // Everything sold out. Show what the category holds, marked as such, rather
+  // than an empty page under its name: the page is still linked and indexed.
+  const data = onSale?.total ? onSale : await listing('&include_unavailable=true');
 
   return {
     category,
@@ -99,10 +107,13 @@ async function getCategoryData(
 
 export async function generateMetadata({
   params,
+  searchParams,
 }: {
   params: Promise<{ locale: string; category: string }>;
+  searchParams: Promise<{ page?: string }>;
 }): Promise<Metadata> {
   const { locale, category: slug } = await params;
+  const page = pageNumber((await searchParams).page);
   // `getCategoryMeta` throws on a 5xx/timeout by design (see
   // `fetchJsonOrNull`), so a broken API never gets ISR-cached as "not found".
   // Metadata resolution runs before the page itself gets a chance to render or
@@ -124,28 +135,22 @@ export async function generateMetadata({
     description: localizedDesc,
     locale,
   });
-  const ogImage = category.image_url
-    ? [{ url: category.image_url, alt: localizedName }]
-    : [{ url: '/images/logos/color_logo.jpeg', alt: 'Melting Moments Cakes' }];
-
-  return {
-    title: localizedName,
+  return pageMetadata({
+    locale,
+    path: `/${slug}`,
+    title: categoryTitle(localizedName, locale),
     description,
-    alternates: {
-      canonical: `${SITE_URL}/${locale}/${slug}`,
-      languages: {
-        en: `${SITE_URL}/en/${slug}`,
-        ar: `${SITE_URL}/ar/${slug}`,
-        'x-default': `${SITE_URL}/en/${slug}`,
-      },
-    },
-    openGraph: {
-      title: `${localizedName} | Melting Moments Cakes`,
-      description,
-      images: ogImage,
-      locale: locale === 'ar' ? 'ar_AE' : 'en_AE',
-    },
-  };
+    image: category.image_url ? { url: category.image_url, alt: localizedName } : null,
+    page,
+  });
+}
+
+/** What is sold and where it goes: the two halves of "brownies delivery Dubai".
+ *  The title used to be the one word, "Brownies". */
+function categoryTitle(name: string, locale: string): string {
+  return asLang(locale) === 'ar'
+    ? `${name} — توصيل في دبي والشارقة`
+    : `${name} — Delivery in Dubai & Sharjah`;
 }
 
 function Pagination({
@@ -198,40 +203,17 @@ function Pagination({
 }
 
 /**
- * The six-card skeleton that `loading.tsx` used to paint.
- *
- * It lives here now, as the fallback of a boundary *inside* the page, for one
- * reason: a `loading.tsx` makes the whole segment a Suspense boundary, so Next
- * committed a 200 and streamed the shell before this component ever ran — and
- * `notFound()` cannot set a status that has already been sent. Every unknown
- * category URL answered 200 with the 404 body and a `noindex` tag, which Google
- * reads as a live page (`/en/about-me` was indexed exactly this way), and the
- * `permanentRedirect()` on the product route below never redirected anything.
- *
- * Moving the boundary below the existence check keeps the skeleton and gets the
- * status back. The header renders immediately; only the grid waits.
- */
-function ProductGridSkeleton() {
-  return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-8">
-      {Array.from({ length: 6 }).map((_, i) => (
-        <ProductCardSkeleton key={i} />
-      ))}
-    </div>
-  );
-}
-
-/**
  * The half of the page that needs the catalogue.
  *
- * Split out so the products fetch happens under a Suspense boundary rather than
- * in front of the response. Everything here needs the product list — the grid,
- * the page count, the `ItemList` in the JSON-LD, and the analytics event that
- * reports how many results the shopper saw — so it is one component rather than
- * four boundaries.
+ * Awaited with the page, not streamed under a `<Suspense>`. Streaming sent the
+ * grid after `</main>` in a `<div hidden>` for a script to move into place, and
+ * the crawlers that feed AI answers run no scripts: to them every category page
+ * was a heading over six grey boxes, with no product on it. The fetch is held in
+ * the data cache, so there was next to nothing to stream ahead of.
  *
- * The JSON-LD streams with it. A crawler reads the completed document, not the
- * first flush, so structured data below a boundary is still structured data.
+ * Do not add a `loading.tsx` to this segment either. It makes the whole segment
+ * a boundary, so a 200 is committed before `notFound()` can set a status, and
+ * every unknown category URL answers as a live page.
  */
 async function CategoryProducts({
   slug,
@@ -255,14 +237,9 @@ async function CategoryProducts({
   t: (key: string, params?: Record<string, string | number>) => string;
 }) {
   const data = await getCategoryData(slug, page, sort, zoneId);
-  // The category existed a moment ago — the page checked before rendering this
-  // (`if (!category) notFound()` above, in front of the Suspense boundary). A
-  // null here means the *listing* query failed, not that the page is missing —
-  // and `notFound()` would be doubly wrong: it renders a 404 body for a
-  // transient blip, and it cannot set a 404 status anyway because the 200 shell
-  // already streamed past this boundary. Throw so it reaches the segment
-  // `error.tsx` (a retryable error) instead of masquerading as a missing page
-  // (F-WEB-5).
+  // The category existed a moment ago: the page checked before rendering this.
+  // A null here is a blip, not a missing page, so throw to the segment's
+  // `error.tsx` (retryable) rather than answer 404 (F-WEB-5).
   if (!data) throw new Error(`category listing unavailable for ${slug}`);
 
   const { products, pages } = data;
@@ -270,13 +247,10 @@ async function CategoryProducts({
   const jsonLd = {
     '@context': 'https://schema.org',
     '@graph': [
-      {
-        '@type': 'BreadcrumbList',
-        itemListElement: [
-          { '@type': 'ListItem', position: 1, name: t('breadcrumb.home'), item: `${SITE_URL}/${locale}` },
-          { '@type': 'ListItem', position: 2, name: categoryName, item: `${SITE_URL}/${locale}/${slug}` },
-        ],
-      },
+      breadcrumbLd(
+        [{ name: t('breadcrumb.home'), path: '' }, { name: categoryName, path: `/${slug}` }],
+        locale,
+      ),
       {
         '@type': 'CollectionPage',
         name: categoryName,
@@ -291,7 +265,7 @@ async function CategoryProducts({
                 itemListElement: products.map((p, i) => ({
                   '@type': 'ListItem',
                   position: i + 1,
-                  name: p.name,
+                  name: localizedField(p, 'name', p.name, locale),
                   url: `${SITE_URL}/${locale}/${slug}/${p.slug}`,
                 })),
               },
@@ -331,7 +305,7 @@ export default async function CategoryPage({
 }) {
   const { locale, category: slug } = await params;
   const { page: pageStr, sort: sortStr } = await searchParams;
-  const page = Math.max(1, parseInt(pageStr ?? '1', 10) || 1);
+  const page = pageNumber(pageStr);
   const sort = parseProductSort(sortStr);
 
   // The delivery zone this shopper's pin falls in, so the grid is what any
@@ -405,19 +379,17 @@ export default async function CategoryPage({
         <div className="h-px bg-secondary/40 mt-2 sm:mt-4" />
       </header>
 
-      <Suspense key={`${slug}-${page}-${sort}-${zoneId ?? ''}`} fallback={<ProductGridSkeleton />}>
-        <CategoryProducts
-          slug={slug}
-          locale={locale}
-          page={page}
-          sort={sort}
-          zoneId={zoneId}
-          categoryName={categoryName}
-          categoryDescription={categoryDescription}
-          basePath={basePath}
-          t={t}
-        />
-      </Suspense>
+      <CategoryProducts
+        slug={slug}
+        locale={locale}
+        page={page}
+        sort={sort}
+        zoneId={zoneId}
+        categoryName={categoryName}
+        categoryDescription={categoryDescription}
+        basePath={basePath}
+        t={t}
+      />
 
     </div>
   );

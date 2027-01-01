@@ -141,6 +141,13 @@ describe('the homepage offer node', () => {
 });
 
 describe('the loyalty programme on the homepage graph', () => {
+  const BUSINESS = {
+    phone: '+971 50 000 0000',
+    whatsapp: 'https://wa.me/971500000000',
+    email: 'shop@example.com',
+    pickupPoints: [],
+    coverage: [],
+  };
   const LOYALTY = { orders_required: 4, reward_amount: 20, starts_on: '2026-12-31' };
   const graph = (...args: Parameters<typeof buildJsonLd>) =>
     buildJsonLd(...args)['@graph'] as unknown as Record<string, unknown>[];
@@ -148,12 +155,12 @@ describe('the loyalty programme on the homepage graph', () => {
     nodes.find((n) => 'makesOffer' in n)?.makesOffer;
 
   it('hangs off the bakery beside the coupon, and alone once the coupon ends', () => {
-    const both = graph([], [], COUPON, 'en', LOYALTY);
+    const both = graph([], [], COUPON, 'en', LOYALTY, BUSINESS);
     expect(makesOffer(both)).toEqual([
       { '@id': expect.stringContaining('#new-customer-offer') },
       { '@id': expect.stringContaining('#loyalty-offer') },
     ]);
-    const alone = graph([], [], null, 'ar', LOYALTY);
+    const alone = graph([], [], null, 'ar', LOYALTY, BUSINESS);
     expect(makesOffer(alone)).toEqual({ '@id': expect.stringContaining('#loyalty-offer') });
     expect(alone.at(-1)).toMatchObject({
       '@type': 'Offer', discount: 20, validFrom: '2026-12-31',
@@ -162,6 +169,6 @@ describe('the loyalty programme on the homepage graph', () => {
   });
 
   it('goes when the programme does', () => {
-    expect(makesOffer(graph([], [], null, 'en', null))).toBeUndefined();
+    expect(makesOffer(graph([], [], null, 'en', null, BUSINESS))).toBeUndefined();
   });
 });

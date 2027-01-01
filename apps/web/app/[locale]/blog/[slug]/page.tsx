@@ -4,7 +4,12 @@ import Link from 'next/link';
 import type { BlogPost } from '@/lib/types';
 import { Breadcrumb } from '@/components/ui';
 import { RSC_API_BASE } from '@/lib/api-server';
+import { InlineText } from '@/components/ui/InlineText';
 import { BLOG_TTL, CACHE_TAGS } from '@/lib/cache-policy';
+import { withFallback } from '@/lib/i18n/fallback';
+import { createT, getTranslations } from '@/lib/i18n/server';
+import { BRAND, BUSINESS_ID, FOUNDER, OG_IMAGE, SITE_URL } from '@/lib/schema';
+import { breadcrumbLd, pageMetadata } from '@/lib/seo';
 
 /**
  * How long a rendered post is held before it is built again. A blog post is the
@@ -21,7 +26,6 @@ import { BLOG_TTL, CACHE_TAGS } from '@/lib/cache-policy';
  */
 export const revalidate = 600;
 
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://meltingmomentscakes.com';
 
 /**
  * Prerender the published posts.
@@ -104,34 +108,19 @@ export async function generateMetadata({
   const c = post.content;
   const title = c.title ?? slug;
   const description = c.meta_description ?? c.excerpt ?? '';
-  const ogImages = c.cover_image
-    ? [{ url: c.cover_image, alt: title }]
-    : [{ url: '/images/logos/color_logo.jpeg', alt: 'Melting Moments Cakes' }];
 
-  return {
+  return pageMetadata({
+    locale,
+    path: `/blog/${slug}`,
     title,
     description,
-    alternates: {
-      canonical: `${SITE_URL}/${locale}/blog/${slug}`,
-      languages: {
-        en: `${SITE_URL}/en/blog/${slug}`,
-        ar: `${SITE_URL}/ar/blog/${slug}`,
-        'x-default': `${SITE_URL}/en/blog/${slug}`,
-      },
-    },
-    openGraph: {
-      title: `${title} | Melting Moments Cakes`,
-      description,
-      images: ogImages,
-      type: 'article',
-      publishedTime: post.created_at,
-      modifiedTime: post.updated_at,
-    },
-  };
+    image: c.cover_image ? { url: c.cover_image, alt: title } : null,
+    article: { publishedTime: post.created_at, modifiedTime: post.updated_at },
+  });
 }
 
-/** Render a plain-text body with ## headings and paragraph breaks */
-function BlogBody({ body }: { body: string }) {
+/** Render a plain-text body with ## headings, paragraph breaks and inline links */
+function BlogBody({ body, locale }: { body: string; locale: string }) {
   const blocks = body.split('\n\n').filter(Boolean);
   return (
     <div className="space-y-5">
@@ -152,7 +141,7 @@ function BlogBody({ body }: { body: string }) {
         }
         return (
           <p key={i} className="font-body text-sm text-gray-600 leading-relaxed whitespace-pre-line">
-            {block}
+            <InlineText text={block} locale={locale} />
           </p>
         );
       })}
@@ -183,37 +172,36 @@ export default async function BlogPostPage({
 
   const c = post.content;
   const title = c.title ?? slug;
+  const t = createT(await getTranslations(locale));
+  const blogLabel = locale === 'ar' ? 'المدونة' : 'Blog';
+  const url = `${SITE_URL}/${locale}/blog/${slug}`;
 
   const jsonLd = {
     '@context': 'https://schema.org',
     '@graph': [
-      {
-        '@type': 'BreadcrumbList',
-        itemListElement: [
-          { '@type': 'ListItem', position: 1, name: 'Home', item: `${SITE_URL}/${locale}` },
-          { '@type': 'ListItem', position: 2, name: 'Blog', item: `${SITE_URL}/${locale}/blog` },
-          { '@type': 'ListItem', position: 3, name: title, item: `${SITE_URL}/${locale}/blog/${slug}` },
+      breadcrumbLd(
+        [
+          { name: t('breadcrumb.home'), path: '' },
+          { name: blogLabel, path: '/blog' },
+          { name: title, path: `/blog/${slug}` },
         ],
-      },
+        locale,
+      ),
       {
-        '@type': 'Article',
+        '@type': 'BlogPosting',
+        '@id': `${url}#article`,
+        mainEntityOfPage: url,
+        inLanguage: locale,
         headline: title,
         description: c.meta_description ?? c.excerpt ?? '',
         datePublished: post.created_at,
         dateModified: post.updated_at,
-        author: {
-          '@type': 'Person',
-          name: 'Fatema Abbasi',
-          url: `${SITE_URL}/${locale}/about`,
-        },
-        publisher: {
-          '@type': 'Organization',
-          name: 'Melting Moments Cakes',
-          url: SITE_URL,
-          logo: { '@type': 'ImageObject', url: `${SITE_URL}/images/logos/color_logo.jpeg` },
-        },
-        url: `${SITE_URL}/${locale}/blog/${slug}`,
-        ...(c.cover_image ? { image: c.cover_image } : {}),
+        // The same two entities the home and about pages describe.
+        author: { ...FOUNDER, url: `${SITE_URL}/${locale}/about` },
+        publisher: BRAND,
+        about: { '@id': BUSINESS_ID },
+        url,
+        image: c.cover_image ?? `${SITE_URL}${OG_IMAGE.url}`,
         ...(c.tags && c.tags.length > 0 ? { keywords: c.tags.join(', ') } : {}),
       },
     ],
@@ -229,8 +217,8 @@ export default async function BlogPostPage({
       <div className="max-w-3xl mx-auto px-4 py-12">
         <Breadcrumb
           items={[
-            { label: 'Home', href: `/${locale}` },
-            { label: 'Blog', href: `/${locale}/blog` },
+            { label: t('breadcrumb.home'), href: `/${locale}` },
+            { label: blogLabel, href: `/${locale}/blog` },
             { label: title },
           ]}
         />
@@ -239,13 +227,17 @@ export default async function BlogPostPage({
           {/* Meta */}
           <header className="mb-8">
             <p className="font-body text-[11px] uppercase tracking-widest text-secondary mb-4">
-              {formatDate(post.created_at, locale)}
+              <time dateTime={post.created_at}>{formatDate(post.created_at, locale)}</time>
+              {' · '}
+              <Link href={`/${locale}/about`} className="hover:text-primary transition-colors">
+                {withFallback(t, 'blog.byline', 'By Fatema Abbasi')}
+              </Link>
             </p>
             <h1 className="font-display text-3xl sm:text-4xl text-primary leading-snug mb-4">
               {title}
             </h1>
             {c.excerpt && (
-              <p className="font-body text-base text-gray-500 leading-relaxed border-l-2 border-secondary pl-4">
+              <p className="font-body text-base text-gray-500 leading-relaxed border-s-2 border-secondary ps-4">
                 {c.excerpt}
               </p>
             )}
@@ -265,7 +257,7 @@ export default async function BlogPostPage({
           </header>
 
           {/* Body */}
-          {c.body && <BlogBody body={c.body} />}
+          {c.body && <BlogBody body={c.body} locale={locale} />}
         </article>
 
         {/* Back link */}
@@ -274,7 +266,8 @@ export default async function BlogPostPage({
             href={`/${locale}/blog`}
             className="font-body text-xs uppercase tracking-widest text-primary hover:underline inline-flex items-center gap-1"
           >
-            ← Back to Journal
+            <span aria-hidden="true" className="inline-block rtl:rotate-180">←</span>{' '}
+            {withFallback(t, 'blog.back', 'Back to Journal')}
           </Link>
         </div>
       </div>

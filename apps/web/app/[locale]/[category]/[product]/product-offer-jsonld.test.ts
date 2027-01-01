@@ -65,7 +65,7 @@ function product(base_price: number, product_modifiers: ProductModifier[]): Prod
   };
 }
 
-const OPTS = { offerUrl: 'https://meltingmomentscakes.com/en/cookies/test-product', defaultDeliveryFee: 20 };
+const OPTS = { offerUrl: 'https://meltingmomentscakes.com/en/cookies/test-product', delivery: [{ emirate: 'Ajman', speed: 'express', fee_min: 10, fee_max: 10, free_from_min: 75, free_from_max: 75 }] };
 
 describe('buildProductOffer', () => {
   it('quotes the modifier floor for a two-group product, taking the global minimum', () => {
@@ -119,5 +119,18 @@ describe('buildProductOffer', () => {
 
     expect(active!.availability).toBe('https://schema.org/InStock');
     expect(inactive!.availability).toBe('https://schema.org/OutOfStock');
+  });
+
+  it('quotes delivery off the live map, and nothing when the map cannot be read', () => {
+    const live = buildProductOffer(product(30, []), OPTS)!;
+    const blind = buildProductOffer(product(30, []), { ...OPTS, delivery: [] })!;
+
+    expect(live.shippingDetails).toMatchObject([
+      {
+        shippingDestination: { addressRegion: 'Ajman' },
+        shippingRate: { value: 10, currency: 'AED' },
+      },
+    ]);
+    expect(blind).not.toHaveProperty('shippingDetails');
   });
 });

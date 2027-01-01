@@ -2,7 +2,11 @@ import type { Metadata } from 'next';
 import { cmsApi } from '@/lib/api-server';
 import { Breadcrumb } from '@/components/ui';
 import { ContactLink } from '@/components/analytics/ContactLink';
-import { BAKERY_BASE, BUSINESS_ID, OG_IMAGE } from '@/lib/schema';
+import { getBusinessDetails } from '@/lib/business';
+import { createT, getTranslations } from '@/lib/i18n/server';
+import { hoursLines } from '@/lib/opening-hours';
+import { bakeryNode, BUSINESS_ID, SITE_URL } from '@/lib/schema';
+import { asLang, breadcrumbLd, pageMetadata } from '@/lib/seo';
 import { Icon } from '@/components/ui/Icon';
 
 interface ContactContent {
@@ -33,7 +37,6 @@ interface ContactContent {
   seo?: { title?: string; description?: string };
 }
 
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://meltingmomentscakes.com';
 
 export async function generateMetadata({
   params,
@@ -41,29 +44,18 @@ export async function generateMetadata({
   params: Promise<{ locale: string }>;
 }): Promise<Metadata> {
   const { locale } = await params;
-  try {
-    const page = await cmsApi.getPage('contact', locale);
-    const c = page.content as ContactContent;
-    return {
-      title: c.seo?.title ?? 'Contact',
-      description: c.seo?.description ?? '',
-      alternates: {
-        canonical: `${SITE_URL}/${locale}/contact`,
-        languages: {
-          en: `${SITE_URL}/en/contact`,
-          ar: `${SITE_URL}/ar/contact`,
-          'x-default': `${SITE_URL}/en/contact`,
-        },
-      },
-      openGraph: {
-        title: `${c.seo?.title ?? 'Contact Us'} | Melting Moments Cakes`,
-        description: c.seo?.description ?? '',
-        images: [OG_IMAGE],
-      },
-    };
-  } catch {
-    return { title: 'Contact' };
-  }
+  // A CMS that cannot answer costs the page its description, never its
+  // canonical and language tags.
+  const seo = await cmsApi
+    .getPage('contact', locale)
+    .then((page) => (page.content as ContactContent).seo)
+    .catch(() => undefined);
+  return pageMetadata({
+    locale,
+    path: '/contact',
+    title: seo?.title ?? 'Contact Us',
+    description: seo?.description,
+  });
 }
 
 export default async function ContactPage({
@@ -72,46 +64,47 @@ export default async function ContactPage({
   params: Promise<{ locale: string }>;
 }) {
   const { locale } = await params;
-  // Contact info is always fetched in 'en' for non-translatable fields (phone/email)
-  // but we use locale content for header/seo
-  let c: ContactContent = {};
-  let enInfo: ContactContent['info'] = {};
-  try {
-    const [localePage, enPage] = await Promise.all([
-      cmsApi.getPage('contact', locale),
-      locale !== 'en' ? cmsApi.getPage('contact', 'en') : Promise.resolve(null),
-    ]);
-    c = localePage.content as ContactContent;
-    enInfo = enPage ? (enPage.content as ContactContent).info : c.info;
-  } catch {
-    // fallback to empty
-  }
+  const [business, translations, c] = await Promise.all([
+    getBusinessDetails(),
+    getTranslations(locale),
+    // Empty copy when the CMS is down; the details below do not depend on it.
+    cmsApi.getPage('contact', locale).then(
+      (page) => page.content as ContactContent,
+      (): ContactContent => ({}),
+    ),
+  ]);
+  const t = createT(translations);
+  const lang = asLang(locale);
 
-  // Non-translatable contact details always come from 'en'
-  const info = enInfo ?? c.info ?? {};
+  // Where the shop is and when it opens come from the branch, not from the copy.
+  // The copy said the late opening was at the weekend and, in Arabic, that the
+  // shop was in Dubai.
+  const [kitchen] = business.pickupPoints;
+  const address = (lang === 'ar' && kitchen?.address_ar) || kitchen?.address || c.info?.location;
+  const hours = hoursLines(kitchen?.weekly_hours, lang);
 
   const cards = c.cards ?? {};
   const INFO_CARDS = [
     {
       icon: 'chat',
       title: cards.whatsapp_title ?? 'WhatsApp',
-      lines: [info.phone ?? ''],
-      href: info.whatsapp ?? null,
+      lines: [business.phone],
+      href: business.whatsapp,
       cta: cards.whatsapp_cta ?? null,
       channel: 'whatsapp' as const,
     },
     {
       icon: 'mail',
       title: cards.email_title ?? 'Email',
-      lines: [info.email ?? ''],
-      href: info.email ? `mailto:${info.email}` : null,
+      lines: [business.email],
+      href: `mailto:${business.email}`,
       cta: cards.email_cta ?? null,
       channel: 'email' as const,
     },
     {
       icon: 'location_on',
       title: cards.location_title ?? 'Location',
-      lines: [info.location ?? '', info.location_detail ?? ''].filter(Boolean),
+      lines: [address, c.info?.location_detail].filter((l): l is string => Boolean(l)),
       href: null,
       cta: null,
       channel: null,
@@ -119,7 +112,7 @@ export default async function ContactPage({
     {
       icon: 'schedule',
       title: cards.hours_title ?? 'Hours',
-      lines: [info.hours ?? '', info.hours_detail ?? ''].filter(Boolean),
+      lines: hours.length ? hours : [c.info?.hours ?? '', c.info?.hours_detail ?? ''].filter(Boolean),
       href: null,
       cta: null,
       channel: null,
@@ -130,29 +123,25 @@ export default async function ContactPage({
     '@context': 'https://schema.org',
     // The same node the home page declares — the phone number and the opening
     // hours belong to one bakery, not to whichever page you happened to land on.
-    ...BAKERY_BASE,
-    email: info.email ?? undefined,
-    sameAs: [...BAKERY_BASE.sameAs, info.whatsapp].filter(Boolean),
+    ...bakeryNode(business, locale),
   };
 
-  const breadcrumbLd = {
+  const pageLd = {
     '@context': 'https://schema.org',
     '@graph': [
       {
         '@type': 'ContactPage',
         '@id': `${SITE_URL}/${locale}/contact`,
-        name: 'Contact Melting Moments Cakes',
-        description:
-          'Phone, WhatsApp, email and opening hours for Melting Moments Cakes, and how to arrange a custom or bulk order.',
+        name: c.seo?.title ?? t('nav.contact'),
+        description: c.seo?.description,
+        url: `${SITE_URL}/${locale}/contact`,
+        inLanguage: locale,
         about: { '@id': BUSINESS_ID },
       },
-      {
-        '@type': 'BreadcrumbList',
-        itemListElement: [
-          { '@type': 'ListItem', position: 1, name: 'Home', item: `${SITE_URL}/${locale}` },
-          { '@type': 'ListItem', position: 2, name: 'Contact', item: `${SITE_URL}/${locale}/contact` },
-        ],
-      },
+      breadcrumbLd(
+        [{ name: t('breadcrumb.home'), path: '' }, { name: t('nav.contact'), path: '/contact' }],
+        locale,
+      ),
     ],
   };
 
@@ -164,7 +153,7 @@ export default async function ContactPage({
       />
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbLd) }}
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(pageLd) }}
       />
 
       {/* Header */}
@@ -183,7 +172,7 @@ export default async function ContactPage({
       </div>
 
       <div className="max-w-6xl mx-auto px-4 py-14">
-        <Breadcrumb items={[{ label: 'Home', href: `/${locale}` }, { label: 'Contact' }]} />
+        <Breadcrumb items={[{ label: t('breadcrumb.home'), href: `/${locale}` }, { label: t('nav.contact') }]} />
 
         {/* Info Cards */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-14">
@@ -193,12 +182,14 @@ export default async function ContactPage({
               className="border border-gray-200 p-5 text-center hover:border-primary transition-colors group"
             >
               <Icon name={icon} className="text-2xl text-secondary group-hover:text-primary mb-3 block transition-colors" />
-              <h3 className="font-body text-xs font-medium uppercase tracking-widest text-gray-700 mb-2">
+              <h2 className="font-body text-xs font-medium uppercase tracking-widest text-gray-700 mb-2">
                 {title}
-              </h3>
+              </h2>
               {lines.map(line => (
                 <p key={line} className="font-body text-xs text-gray-500 leading-relaxed">
-                  {line}
+                  {/* A phone number in Arabic text has its digit groups
+                      reordered without its own direction. */}
+                  {channel ? <bdi dir="ltr">{line}</bdi> : line}
                 </p>
               ))}
               {href && cta && channel && (
@@ -233,9 +224,9 @@ export default async function ContactPage({
         {/* Social Links */}
         <div>
           {c.social?.label && (
-            <h3 className="text-xs font-body uppercase tracking-widest text-gray-500 mb-4">
+            <h2 className="text-xs font-body uppercase tracking-widest text-gray-500 mb-4">
               {c.social.label}
-            </h3>
+            </h2>
           )}
           <div className="flex flex-wrap gap-3">
             {c.social?.instagram_url && (
@@ -263,9 +254,9 @@ export default async function ContactPage({
                 </div>
               </ContactLink>
             )}
-            {info.whatsapp && (
+            {business.whatsapp && (
               <ContactLink
-                href={info.whatsapp}
+                href={business.whatsapp}
                 channel="whatsapp"
                 target="_blank"
                 rel="noopener noreferrer"
@@ -282,7 +273,7 @@ export default async function ContactPage({
                   <p className="text-xs font-body font-medium text-gray-700 group-hover:text-primary transition-colors">
                     {cards.whatsapp_title ?? 'WhatsApp'}
                   </p>
-                  <p className="text-[11px] font-body text-gray-400">{info.phone ?? ''}</p>
+                  <p className="text-[11px] font-body text-gray-400"><bdi dir="ltr">{business.phone}</bdi></p>
                 </div>
               </ContactLink>
             )}

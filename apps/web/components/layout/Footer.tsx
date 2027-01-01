@@ -9,7 +9,7 @@ import { LEGAL_ENTITY } from '@/lib/schema';
 
 const SERVICE_AREA_KEY = 'footer.service_area';
 
-export function Footer() {
+export function Footer({ whatsapp }: { whatsapp: string }) {
   const { locale, t } = useTranslation();
   const currentYear = new Date().getFullYear();
   const serviceArea = t(SERVICE_AREA_KEY);
@@ -63,7 +63,7 @@ export function Footer() {
               </svg>
             </a>
             <ContactLink
-              href="https://wa.me/971503687757"
+              href={whatsapp}
               channel="whatsapp"
               surface="footer"
               target="_blank"

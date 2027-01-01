@@ -285,7 +285,7 @@ export function HeroCarousel({
               )}
 
               {(current.headline || current.highlight) && (
-                <h1
+                <h2
                   key={`h${active}`}
                   className="mm-slide-in font-display text-[1.75rem] leading-[1.08] sm:text-5xl lg:text-6xl text-gray-800"
                   style={{ ['--mm-delay' as string]: '90ms' }}
@@ -297,7 +297,7 @@ export function HeroCarousel({
                       <span className="text-primary">{current.highlight}</span>
                     </>
                   )}
-                </h1>
+                </h2>
               )}
 
               {current.body && (

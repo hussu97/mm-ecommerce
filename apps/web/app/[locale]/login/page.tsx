@@ -4,8 +4,6 @@ import { Suspense } from 'react';
 import { createT, getTranslations } from '@/lib/i18n/server';
 import { LoginForm } from './LoginForm';
 
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://meltingmomentscakes.com';
-
 export async function generateMetadata({
   params,
 }: {
@@ -16,14 +14,9 @@ export async function generateMetadata({
   return {
     title: t('auth.welcome_back'),
     description: t('auth.sign_in_subtitle'),
-    alternates: {
-      canonical: `${SITE_URL}/${locale}/login`,
-      languages: {
-        en: `${SITE_URL}/en/login`,
-        ar: `${SITE_URL}/ar/login`,
-        'x-default': `${SITE_URL}/en/login`,
-      },
-    },
+    // Linked from every header, and nothing a searcher could want. See
+    // `cart/layout.tsx` for why this is a directive and not a `Disallow`.
+    robots: { index: false, follow: false },
   };
 }
 

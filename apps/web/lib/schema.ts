@@ -1,4 +1,8 @@
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://meltingmomentscakes.com';
+import { shippingService, type DeliveryBand } from '@/lib/delivery-coverage';
+import { openingHoursLd } from '@/lib/opening-hours';
+import type { PickupBranch } from '@/lib/types';
+
+export const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://meltingmomentscakes.com';
 
 /**
  * One id for the business, shared by every page that describes it.
@@ -40,6 +44,8 @@ export const LEGAL_ENTITY = {
   trn: '104711479600003',
 } as const;
 
+const LOGO = `${SITE_URL}/images/logos/color_logo.jpeg`;
+
 export const BRAND = {
   '@type': 'Organization' as const,
   '@id': BUSINESS_ID,
@@ -47,7 +53,7 @@ export const BRAND = {
   legalName: LEGAL_ENTITY.name,
   vatID: LEGAL_ENTITY.trn,
   url: SITE_URL,
-  logo: `${SITE_URL}/images/logos/color_logo.jpeg`,
+  logo: LOGO,
 };
 
 // For Product.brand — Google Merchant listings requires @type: Brand (not Organization)
@@ -92,40 +98,6 @@ export const KNOWS_ABOUT = [
   'Halal baking',
 ];
 
-export const CONTACT_POINTS = [
-  {
-    '@type': 'ContactPoint' as const,
-    contactType: 'customer service',
-    telephone: '+971503687757',
-    email: 'fatema_f@hotmail.co.uk',
-    areaServed: 'AE',
-    availableLanguage: ['English', 'Arabic'],
-  },
-  {
-    '@type': 'ContactPoint' as const,
-    contactType: 'sales',
-    url: 'https://wa.me/971503687757',
-    contactOption: 'TollFree',
-    areaServed: 'AE',
-    availableLanguage: ['English', 'Arabic'],
-  },
-];
-
-export const OPENING_HOURS = [
-  {
-    '@type': 'OpeningHoursSpecification' as const,
-    dayOfWeek: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
-    opens: '08:00',
-    closes: '23:30',
-  },
-  {
-    '@type': 'OpeningHoursSpecification' as const,
-    dayOfWeek: 'Sunday',
-    opens: '15:00',
-    closes: '23:30',
-  },
-];
-
 export const FOUNDER = {
   '@type': 'Person' as const,
   '@id': FOUNDER_ID,
@@ -134,285 +106,104 @@ export const FOUNDER = {
   sameAs: ['https://www.instagram.com/meltingmomentscakes'],
 };
 
-/**
- * The parts of the Bakery node that are true on every page that renders it.
- * Callers spread this and add whatever their page knows on top.
- */
-export const BAKERY_BASE = {
-  '@type': 'Bakery' as const,
-  '@id': BUSINESS_ID,
-  name: 'Melting Moments Cakes',
-  alternateName: 'Melting Moments',
-  legalName: LEGAL_ENTITY.name,
-  vatID: LEGAL_ENTITY.trn,
-  url: SITE_URL,
-  telephone: '+971503687757',
-  image: `${SITE_URL}/images/logos/color_logo.jpeg`,
-  logo: `${SITE_URL}/images/logos/color_logo.jpeg`,
-  address: {
-    '@type': 'PostalAddress' as const,
-    addressLocality: 'Sharjah',
-    addressRegion: 'Sharjah',
-    addressCountry: 'AE',
-  },
-  geo: {
-    '@type': 'GeoCoordinates' as const,
-    latitude: 25.3304,
-    longitude: 55.371,
-  },
-  currenciesAccepted: 'AED',
-  priceRange: 'AED 15–200',
-  servesCuisine: ['Brownies', 'Cookies', 'Cakes', 'Desserts'],
-  paymentAccepted: 'Credit Card, Debit Card, Apple Pay, Cash on pickup',
-  areaServed: SERVICE_AREA,
-  knowsAbout: KNOWS_ABOUT,
-  founder: FOUNDER,
-  contactPoint: CONTACT_POINTS,
-  openingHoursSpecification: OPENING_HOURS,
-  sameAs: [
-    'https://www.instagram.com/meltingmomentscakes',
-    'https://wa.me/971503687757',
-  ],
-};
+/** What the bakery node needs that the business can change: see `lib/business.ts`. */
+export interface BusinessDetails {
+  phone: string;
+  whatsapp: string;
+  email: string;
+  /** The Sharjah kitchen first; any other counter after it. */
+  pickupPoints: PickupBranch[];
+  coverage: DeliveryBand[];
+}
 
-export const SHIPPING_DETAILS = {
-  '@type': 'OfferShippingDetails' as const,
-  shippingDestination: {
-    '@type': 'DefinedRegion' as const,
-    addressCountry: 'AE',
-  },
-  deliveryTime: {
-    '@type': 'ShippingDeliveryTime' as const,
-    handlingTime: {
-      '@type': 'QuantitativeValue' as const,
-      minValue: 0,
-      maxValue: 1,
-      unitCode: 'DAY',
-    },
-    transitTime: {
-      '@type': 'QuantitativeValue' as const,
-      minValue: 0,
-      maxValue: 1,
-      unitCode: 'DAY',
-    },
-  },
-};
+/** E.164, from a number typed for people to read. */
+export const e164 = (phone: string) => `+${phone.replace(/\D/g, '')}`;
 
-/**
- * What each part of the country actually pays, as structured data.
- *
- * One `shippingRate` cannot describe this shop. Sharjah city is free at any
- * basket, Dubai is AED 20 free from 75, Ajman is 10 free from 75, Umm al-Quwain
- * 30 free from 75, Ras al-Khaimah 50 free from 100, and Abu Dhabi and Fujairah
- * are 80 free from 200 — a single figure is wrong for six of the seven emirates
- * whichever one you pick. So each band gets its own entry, and a shopping
- * surface reading this can tell a customer in Ajman something true.
- *
- * The emirate is as fine as `DefinedRegion` goes, and `085` is finer than that:
- * inside Sharjah, Dubai, Ajman, Umm al-Quwain and Ras al-Khaimah there is a
- * served city band and an outer remainder that pays the flat 80. Each entry
- * here publishes the city band, because that is the address nearly every order
- * goes to and it is the number the checkout will quote them. An outer-band
- * address sees the real figure at checkout, which is the only place it can be
- * worked out from a pin.
- *
- * The numbers here are the published zone fees, not courier costs, and they
- * have to move when the map does — `085_cost_banded_map` is where they come
- * from.
- */
-export const SHIPPING_BY_REGION = [
-  {
-    '@type': 'OfferShippingDetails' as const,
-    name: 'Sharjah city',
-    shippingDestination: {
-      '@type': 'DefinedRegion' as const,
-      addressCountry: 'AE',
-      addressRegion: 'Sharjah',
-    },
-    shippingRate: {
-      '@type': 'MonetaryAmount' as const,
-      value: '0.00',
-      currency: 'AED',
-    },
-    deliveryTime: {
-      '@type': 'ShippingDeliveryTime' as const,
-      handlingTime: { '@type': 'QuantitativeValue' as const, minValue: 0, maxValue: 0, unitCode: 'DAY' },
-      // An hour, expressed in the only unit the vocabulary has for it.
-      transitTime: { '@type': 'QuantitativeValue' as const, minValue: 0, maxValue: 0, unitCode: 'DAY' },
-    },
-  },
-  {
-    '@type': 'OfferShippingDetails' as const,
-    name: 'Dubai',
-    shippingDestination: {
-      '@type': 'DefinedRegion' as const,
-      addressCountry: 'AE',
-      addressRegion: 'Dubai',
-    },
-    shippingRate: {
-      '@type': 'MonetaryAmount' as const,
-      value: '20.00',
-      currency: 'AED',
-      // Free at or above this, which is the part a shopper actually acts on.
-      // `minPrice` is inclusive and so is the checkout — `delivery_service.price`
-      // qualifies on `subtotal >= threshold`, so 75 exactly delivers free.
-      eligibleTransactionVolume: {
-        '@type': 'PriceSpecification' as const,
-        minPrice: '75.00',
-        priceCurrency: 'AED',
-      },
-    },
-    deliveryTime: {
-      '@type': 'ShippingDeliveryTime' as const,
-      handlingTime: { '@type': 'QuantitativeValue' as const, minValue: 0, maxValue: 0, unitCode: 'DAY' },
-      transitTime: { '@type': 'QuantitativeValue' as const, minValue: 0, maxValue: 1, unitCode: 'DAY' },
-    },
-  },
-  {
-    // Its own entry, not banded in with Dubai. Ajman City is AED 10 in `085`
-    // and always has been; publishing it at Dubai's 20 quoted every Ajman
-    // shopper double what the checkout charges them.
-    '@type': 'OfferShippingDetails' as const,
-    name: 'Ajman',
-    shippingDestination: {
-      '@type': 'DefinedRegion' as const,
-      addressCountry: 'AE',
-      addressRegion: 'Ajman',
-    },
-    shippingRate: {
-      '@type': 'MonetaryAmount' as const,
-      value: '10.00',
-      currency: 'AED',
-      eligibleTransactionVolume: {
-        '@type': 'PriceSpecification' as const,
-        minPrice: '75.00',
-        priceCurrency: 'AED',
-      },
-    },
-    deliveryTime: {
-      '@type': 'ShippingDeliveryTime' as const,
-      handlingTime: { '@type': 'QuantitativeValue' as const, minValue: 0, maxValue: 0, unitCode: 'DAY' },
-      transitTime: { '@type': 'QuantitativeValue' as const, minValue: 0, maxValue: 1, unitCode: 'DAY' },
-    },
-  },
-  {
-    // Umm al-Quwain and Ras al-Khaimah each have a served city band in `085`
-    // that a Lalamove car reaches for well under the third-party flat 80, so
-    // they get their own entries rather than the outer rate. Abu Dhabi (which
-    // is where Al Ain sits) and Fujairah have no city band — 80 is the only
-    // price either of them has.
-    '@type': 'OfferShippingDetails' as const,
-    name: 'Umm al-Quwain',
-    shippingDestination: {
-      '@type': 'DefinedRegion' as const,
-      addressCountry: 'AE',
-      addressRegion: 'Umm al-Quwain',
-    },
-    shippingRate: {
-      '@type': 'MonetaryAmount' as const,
-      value: '30.00',
-      currency: 'AED',
-      eligibleTransactionVolume: {
-        '@type': 'PriceSpecification' as const,
-        minPrice: '75.00',
-        priceCurrency: 'AED',
-      },
-    },
-    deliveryTime: {
-      '@type': 'ShippingDeliveryTime' as const,
-      handlingTime: { '@type': 'QuantitativeValue' as const, minValue: 0, maxValue: 1, unitCode: 'DAY' },
-      transitTime: { '@type': 'QuantitativeValue' as const, minValue: 0, maxValue: 1, unitCode: 'DAY' },
-    },
-  },
-  {
-    '@type': 'OfferShippingDetails' as const,
-    name: 'Ras al-Khaimah',
-    shippingDestination: {
-      '@type': 'DefinedRegion' as const,
-      addressCountry: 'AE',
-      addressRegion: 'Ras al-Khaimah',
-    },
-    shippingRate: {
-      '@type': 'MonetaryAmount' as const,
-      value: '50.00',
-      currency: 'AED',
-      eligibleTransactionVolume: {
-        '@type': 'PriceSpecification' as const,
-        minPrice: '100.00',
-        priceCurrency: 'AED',
-      },
-    },
-    deliveryTime: {
-      '@type': 'ShippingDeliveryTime' as const,
-      handlingTime: { '@type': 'QuantitativeValue' as const, minValue: 0, maxValue: 1, unitCode: 'DAY' },
-      transitTime: { '@type': 'QuantitativeValue' as const, minValue: 0, maxValue: 1, unitCode: 'DAY' },
-    },
-  },
-  {
-    '@type': 'OfferShippingDetails' as const,
-    name: 'Abu Dhabi, Al Ain and Fujairah',
-    shippingDestination: [
-      { '@type': 'DefinedRegion' as const, addressCountry: 'AE', addressRegion: 'Abu Dhabi' },
-      { '@type': 'DefinedRegion' as const, addressCountry: 'AE', addressRegion: 'Fujairah' },
-    ],
-    shippingRate: {
-      '@type': 'MonetaryAmount' as const,
-      value: '80.00',
-      currency: 'AED',
-      eligibleTransactionVolume: {
-        '@type': 'PriceSpecification' as const,
-        minPrice: '200.00',
-        priceCurrency: 'AED',
-      },
-    },
-    deliveryTime: {
-      '@type': 'ShippingDeliveryTime' as const,
-      handlingTime: { '@type': 'QuantitativeValue' as const, minValue: 0, maxValue: 1, unitCode: 'DAY' },
-      transitTime: { '@type': 'QuantitativeValue' as const, minValue: 1, maxValue: 2, unitCode: 'DAY' },
-    },
-  },
-];
-
-/**
- * The small-basket fee, as its own charge rather than folded into shipping.
- *
- * It is not a delivery charge — it does not vary with distance and it is not
- * waived by free delivery — so describing it as one would misstate both. A
- * separate `DeliveryChargeSpecification` with its own `eligibleTransactionVolume`
- * says exactly what is true: this applies below AED 35 and not above it.
- */
-export const LOW_ORDER_FEE_SPEC = {
-  '@type': 'DeliveryChargeSpecification' as const,
-  name: 'Small order fee',
-  price: '15.00',
-  priceCurrency: 'AED',
-  eligibleTransactionVolume: {
-    '@type': 'PriceSpecification' as const,
-    maxPrice: '35.00',
-    priceCurrency: 'AED',
-  },
-  eligibleRegion: {
-    '@type': 'DefinedRegion' as const,
-    addressCountry: 'AE',
-  },
-};
-
-/**
- * Search Console flags `shippingRate` as a missing recommended field on every
- * merchant listing, so the fee has to be in the markup. It is zone-based at
- * checkout, so the honest single number to publish is the default fee — what
- * an address we have not drawn a zone around actually pays. Callers read it
- * from /delivery/rates rather than repeating the figure here, so the markup
- * cannot drift from what the API charges.
- */
-export function buildShippingDetails(deliveryFee: number) {
+function place(branch: PickupBranch) {
   return {
-    ...SHIPPING_DETAILS,
-    shippingRate: {
-      '@type': 'MonetaryAmount' as const,
-      value: deliveryFee.toFixed(2),
-      currency: 'AED',
+    address: {
+      '@type': 'PostalAddress' as const,
+      ...(branch.address ? { streetAddress: branch.address } : {}),
+      addressLocality: branch.city ?? 'Sharjah',
+      addressRegion: branch.city ?? 'Sharjah',
+      addressCountry: 'AE',
     },
+    ...(branch.latitude != null && branch.longitude != null
+      ? {
+          geo: {
+            '@type': 'GeoCoordinates' as const,
+            latitude: branch.latitude,
+            longitude: branch.longitude,
+          },
+        }
+      : {}),
+    ...(branch.maps_url ? { hasMap: branch.maps_url } : {}),
+    openingHoursSpecification: openingHoursLd(branch.weekly_hours),
+  };
+}
+
+/**
+ * The bakery, for every page that describes it.
+ *
+ * Address, pin, hours, phone and delivery policy are the live rows. Each of them
+ * used to be typed here, and by the time anybody compared, the pin was 260
+ * metres off, the address had no street, the phone was not the one on the
+ * contact page and the late opening was on the wrong day.
+ */
+export function bakeryNode(details: BusinessDetails, locale: string = 'en') {
+  const [kitchen, ...others] = details.pickupPoints;
+  const telephone = e164(details.phone);
+  const shipping = shippingService(details.coverage);
+  return {
+    '@type': 'Bakery' as const,
+    '@id': BUSINESS_ID,
+    name: 'Melting Moments Cakes',
+    alternateName: ['Melting Moments', 'ملتنج مومنتس'],
+    legalName: LEGAL_ENTITY.name,
+    vatID: LEGAL_ENTITY.trn,
+    url: SITE_URL,
+    telephone,
+    email: details.email,
+    image: [
+      `${SITE_URL}/images/banners/hero-brownies.jpg`,
+      `${SITE_URL}/images/banners/hero-cookie-melt.jpg`,
+      `${SITE_URL}/images/banners/hero-mix-box.jpg`,
+    ],
+    logo: LOGO,
+    ...(kitchen
+      ? place(kitchen)
+      : {
+          address: {
+            '@type': 'PostalAddress' as const,
+            addressLocality: 'Sharjah',
+            addressRegion: 'Sharjah',
+            addressCountry: 'AE',
+          },
+        }),
+    // The other counters a customer can collect from.
+    ...(others.length
+      ? { hasPOS: others.map((b) => ({ '@type': 'Place' as const, name: b.name, ...place(b) })) }
+      : {}),
+    currenciesAccepted: 'AED',
+    priceRange: '$$',
+    servesCuisine: ['Brownies', 'Cookies', 'Cakes', 'Desserts'],
+    hasMenu: `${SITE_URL}/${locale}/all-products`,
+    paymentAccepted: 'Credit Card, Debit Card, Apple Pay, Cash on pickup',
+    areaServed: SERVICE_AREA,
+    knowsAbout: KNOWS_ABOUT,
+    founder: FOUNDER,
+    contactPoint: {
+      '@type': 'ContactPoint' as const,
+      contactType: 'customer service',
+      telephone,
+      email: details.email,
+      url: details.whatsapp,
+      areaServed: 'AE',
+      availableLanguage: ['English', 'Arabic'],
+    },
+    hasMerchantReturnPolicy: RETURN_POLICY,
+    ...(shipping ? { hasShippingService: shipping } : {}),
+    sameAs: ['https://www.instagram.com/meltingmomentscakes'],
   };
 }
 

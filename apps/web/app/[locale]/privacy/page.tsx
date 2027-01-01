@@ -1,6 +1,8 @@
 import type { Metadata } from 'next';
 import { cmsApi } from '@/lib/api-server';
 import { Breadcrumb } from '@/components/ui';
+import { createT, getTranslations } from '@/lib/i18n/server';
+import { breadcrumbLd as breadcrumbs, pageMetadata } from '@/lib/seo';
 
 interface Section {
   title: string;
@@ -15,7 +17,6 @@ interface PrivacyContent {
   seo?: { title?: string; description?: string };
 }
 
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://meltingmomentscakes.com';
 
 export async function generateMetadata({
   params,
@@ -23,24 +24,18 @@ export async function generateMetadata({
   params: Promise<{ locale: string }>;
 }): Promise<Metadata> {
   const { locale } = await params;
-  try {
-    const page = await cmsApi.getPage('privacy', locale);
-    const c = page.content as PrivacyContent;
-    return {
-      title: c.seo?.title ?? 'Privacy Policy',
-      description: c.seo?.description ?? '',
-      alternates: {
-        canonical: `${SITE_URL}/${locale}/privacy`,
-        languages: {
-          en: `${SITE_URL}/en/privacy`,
-          ar: `${SITE_URL}/ar/privacy`,
-          'x-default': `${SITE_URL}/en/privacy`,
-        },
-      },
-    };
-  } catch {
-    return { title: 'Privacy Policy' };
-  }
+  // A CMS that cannot answer costs the page its description, never its
+  // canonical and language tags.
+  const seo = await cmsApi
+    .getPage('privacy', locale)
+    .then((page) => (page.content as PrivacyContent).seo)
+    .catch(() => undefined);
+  return pageMetadata({
+    locale,
+    path: '/privacy',
+    title: seo?.title ?? 'Privacy Policy',
+    description: seo?.description,
+  });
 }
 
 export default async function PrivacyPage({
@@ -57,15 +52,15 @@ export default async function PrivacyPage({
     // fallback to empty
   }
 
+  const t = createT(await getTranslations(locale));
   const sections = c.sections ?? [];
 
   const breadcrumbLd = {
     '@context': 'https://schema.org',
-    '@type': 'BreadcrumbList',
-    itemListElement: [
-      { '@type': 'ListItem', position: 1, name: 'Home', item: `${SITE_URL}/${locale}` },
-      { '@type': 'ListItem', position: 2, name: 'Privacy Policy', item: `${SITE_URL}/${locale}/privacy` },
-    ],
+    ...breadcrumbs(
+      [{ name: t('breadcrumb.home'), path: '' }, { name: t('nav.privacy'), path: '/privacy' }],
+      locale,
+    ),
   };
 
   return (
@@ -74,7 +69,7 @@ export default async function PrivacyPage({
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbLd) }}
       />
-      <Breadcrumb items={[{ label: 'Home', href: `/${locale}` }, { label: 'Privacy Policy' }]} />
+      <Breadcrumb items={[{ label: t('breadcrumb.home'), href: `/${locale}` }, { label: t('nav.privacy') }]} />
       {/* Header */}
       <h1 className="font-display text-3xl sm:text-4xl text-primary mb-2">
         {c.header?.title ?? 'Privacy Policy'}
@@ -120,11 +115,11 @@ export default async function PrivacyPage({
       {/* Contact */}
       {(c.contact?.email || c.contact?.phone) && (
         <div className="mt-12 border border-secondary/40 bg-[#f9f5f0] p-6">
-          <h2 className="font-display text-xl text-primary mb-4">Contact Us</h2>
+          <h2 className="font-display text-xl text-primary mb-4">{t('nav.contact')}</h2>
           <div className="space-y-2">
             {c.contact.email && (
               <p className="font-body text-sm text-gray-600">
-                By email:{' '}
+                {t('contact.email_label')}:{' '}
                 <a href={`mailto:${c.contact.email}`} className="text-primary hover:underline">
                   {c.contact.email}
                 </a>
@@ -132,9 +127,9 @@ export default async function PrivacyPage({
             )}
             {c.contact.phone && (
               <p className="font-body text-sm text-gray-600">
-                By phone:{' '}
+                {t('contact.whatsapp')}:{' '}
                 <a href={`tel:${c.contact.phone.replace(/\s/g, '')}`} className="text-primary hover:underline">
-                  {c.contact.phone}
+                  <bdi dir="ltr">{c.contact.phone}</bdi>
                 </a>
               </p>
             )}
