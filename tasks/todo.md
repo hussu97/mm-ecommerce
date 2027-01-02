@@ -38,6 +38,7 @@ Names and claims that needed care
 
 - [x] One number everywhere: +971 50 486 5186, the Sharjah branch's, confirmed by the
       owner on 2 January 2027 (migration `342`)
+- [x] One email everywhere on the site: fatema_f@hotmail.co.uk (migration `343`)
 
 # Website loyalty programme — 2026-12-31
 

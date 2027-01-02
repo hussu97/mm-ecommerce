@@ -77,10 +77,10 @@ it('turns a site path in CMS copy into a URL', () => {
 });
 
 /**
- * One phone number, in one file. It was typed into seven, and changing it in the
+ * One phone number and one email, in one file. The number was typed into seven, and changing it in the
  * console changed the contact page and none of the others.
  */
-it('has the shop phone number in lib/business.ts and nowhere else', () => {
+it('has the shop phone and email in lib/business.ts and nowhere else', () => {
   const WEB = join(__dirname, '..');
   const files: string[] = [];
   const walk = (dir: string) => {
@@ -93,7 +93,7 @@ it('has the shop phone number in lib/business.ts and nowhere else', () => {
   ['app', 'components', 'lib', 'hooks'].forEach((d) => walk(join(WEB, d)));
 
   const offenders = files
-    .filter((f) => /wa\.me\/971|368 ?7757|554 ?3052|486 ?5186/.test(readFileSync(f, 'utf8')))
+    .filter((f) => /wa\.me\/971|368 ?7757|554 ?3052|486 ?5186|@(gmail|hotmail)\.|hello@melting/.test(readFileSync(f, 'utf8')))
     .map((f) => f.slice(WEB.length + 1));
   expect(offenders).toEqual([join('lib', 'business.ts')]);
 });

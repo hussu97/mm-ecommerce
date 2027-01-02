@@ -53,8 +53,8 @@ export default async function PrivacyPage({
     // fallback to empty
   }
 
-  // The contact page's number: a second copy of it here had gone stale.
-  const [translations, { phone }] = await Promise.all([getTranslations(locale), getContact()]);
+  // The contact page's details: this page's own copies of them had gone stale.
+  const [translations, { phone, email }] = await Promise.all([getTranslations(locale), getContact()]);
   const t = createT(translations);
   const sections = c.sections ?? [];
 
@@ -120,11 +120,11 @@ export default async function PrivacyPage({
         <div className="mt-12 border border-secondary/40 bg-[#f9f5f0] p-6">
           <h2 className="font-display text-xl text-primary mb-4">{t('nav.contact')}</h2>
           <div className="space-y-2">
-            {c.contact.email && (
+            {email && (
               <p className="font-body text-sm text-gray-600">
                 {t('contact.email_label')}:{' '}
-                <a href={`mailto:${c.contact.email}`} className="text-primary hover:underline">
-                  {c.contact.email}
+                <a href={`mailto:${email}`} className="text-primary hover:underline">
+                  {email}
                 </a>
               </p>
             )}
