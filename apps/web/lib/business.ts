@@ -17,8 +17,8 @@ import type { BusinessDetails } from '@/lib/schema';
 
 /** What the contact page said when this was written, for when the CMS is down. */
 const FALLBACK = {
-  phone: '+971 55 554 3052',
-  whatsapp: 'https://wa.me/971555543052',
+  phone: '+971 50 486 5186',
+  whatsapp: 'https://wa.me/971504865186',
   email: 'fatema_f@hotmail.co.uk',
 };
 

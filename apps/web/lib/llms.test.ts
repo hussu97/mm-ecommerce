@@ -93,7 +93,7 @@ it('has the shop phone number in lib/business.ts and nowhere else', () => {
   ['app', 'components', 'lib', 'hooks'].forEach((d) => walk(join(WEB, d)));
 
   const offenders = files
-    .filter((f) => /wa\.me\/971|368 ?7757|554 ?3052/.test(readFileSync(f, 'utf8')))
+    .filter((f) => /wa\.me\/971|368 ?7757|554 ?3052|486 ?5186/.test(readFileSync(f, 'utf8')))
     .map((f) => f.slice(WEB.length + 1));
   expect(offenders).toEqual([join('lib', 'business.ts')]);
 });

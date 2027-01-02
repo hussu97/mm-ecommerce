@@ -36,8 +36,8 @@ Names and claims that needed care
       resolved all 40 old and new names across the five marketplaces
 - [x] "Handwritten notes, no charge" now points at the AED 5 card customers buy
 
-Chosen on evidence, worth a glance: +971 55 554 3052 is the one number everywhere,
-because it is what the console's contact page says. Change it there if it is wrong.
+- [x] One number everywhere: +971 50 486 5186, the Sharjah branch's, confirmed by the
+      owner on 2 January 2027 (migration `342`)
 
 # Website loyalty programme — 2026-12-31
 
